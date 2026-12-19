@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::logic::day::{Day, LocalTime};
+use crate::logic::stats::{DayTotal, History};
 use crate::logic::storage;
 
 /// What was done on one day, as written in the file.
@@ -73,6 +74,29 @@ impl FocusLog {
     pub fn has_news(&self) -> bool {
         let is_news = |day: &UnsavedDay| day.focus.as_secs() > 0 || day.sessions > 0;
         self.unsaved.values().any(is_news)
+    }
+
+    /// Every day so far: what is in the file, plus what isn't saved yet. If
+    /// the file can't be read, it is only the unsaved part.
+    pub fn history(&self, path: &Path) -> History {
+        let saved = load(path).unwrap_or_else(|error| {
+            eprintln!("Could not read the focus log at {path:?}: {error}");
+            SavedDays::new()
+        });
+        let mut history: History = saved
+            .into_iter()
+            .map(|(day, saved)| {
+                let focus = Duration::from_secs(saved.focus_seconds);
+                let sessions = saved.sessions;
+                (day, DayTotal { focus, sessions })
+            })
+            .collect();
+        for (day, new) in &self.unsaved {
+            let total = history.entry(*day).or_default();
+            total.focus = total.focus.saturating_add(new.focus);
+            total.sessions = total.sessions.saturating_add(new.sessions);
+        }
+        history
     }
 
     /// Adds everything new to the file. If that fails, nothing is lost: it is
@@ -182,6 +206,21 @@ mod tests {
         assert!(!log.has_news());
         log.save(&path).unwrap();
         assert_eq!(load(&path).unwrap()[&today()], saved(1500, 1));
+    }
+
+    #[test]
+    fn the_history_includes_time_not_saved_yet() {
+        let folder = TestFolder::new("log-history");
+        let path = folder.0.join("focus-log.json");
+        let mut log = FocusLog::default();
+        log.add(at(10, 0), secs(600), true);
+        log.save(&path).unwrap();
+        log.add(at(11, 0), secs(30), true);
+        let total = DayTotal {
+            focus: secs(630),
+            sessions: 2,
+        };
+        assert_eq!(log.history(&path), History::from([(today(), total)]));
     }
 
     #[test]

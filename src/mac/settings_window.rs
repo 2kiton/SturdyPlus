@@ -16,15 +16,12 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBackingStoreType, NSButton, NSControlStateValueOff,
-    NSControlStateValueOn, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSLayoutPriorityDefaultLow, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSScreen,
-    NSScrollView, NSStackView, NSStackViewGravity, NSStepper, NSTextAlignment, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAccessibility, NSApplication, NSButton, NSControlStateValueOff, NSControlStateValueOn,
+    NSLayoutAttribute, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSLineBreakMode,
+    NSMenu, NSMenuItem, NSPopUpButton, NSScreen, NSScrollView, NSStackView, NSStackViewGravity,
+    NSStepper, NSTextAlignment, NSTextField, NSView, NSWindow,
 };
-use objc2_foundation::{
-    NSArray, NSEdgeInsets, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
-};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSObject, NSPoint, NSSize, NSString, ns_string};
 
 use crate::logic::pet::Facing;
 use crate::logic::settings::{
@@ -32,6 +29,7 @@ use crate::logic::settings::{
 };
 use crate::mac::app_picker::{self, Candidate};
 use crate::mac::cards::{CARD_INSET, Card, FlippedView};
+use crate::mac::page::{PAGE_PADDING, column, empty_window, fixed_width, label, note, page_title};
 use crate::mac::pet_image::{self, FILE_TYPES, PetPicture};
 use crate::mac::picture_well::{PictureWell, WELL_SIZE};
 use crate::mac::theme::{self, Colour, Typeface};
@@ -39,8 +37,6 @@ use crate::mac::widgets::{ButtonStyle, PillButton, Toggle};
 
 // Sizes are in points.
 const CARD_WIDTH: f64 = 420.0;
-/// Space around the page, between the cards and the window's edges.
-const PAGE_PADDING: f64 = 24.0;
 /// Space above and below the words in a row of a card.
 const ROW_PADDING: f64 = 10.0;
 /// The widest a note under a row's title gets before wrapping.
@@ -377,7 +373,7 @@ impl SettingsWindow {
         let pet_rows = [
             row(
                 "Show the pet while waiting",
-                Some("It always comes out for focus sessions and breaks."),
+                Some("Always out during sessions and breaks."),
                 &[&show_pet],
                 mtm,
             ),
@@ -415,9 +411,7 @@ impl SettingsWindow {
         warning.setPreferredMaxLayoutWidth(CARD_WIDTH);
 
         // --- Put it together ---
-        let title = label("Settings", mtm);
-        title.setFont(Some(&theme::font(Typeface::Display, 26.0, theme::BOLD)));
-        title.setTextColor(Some(&Colour::Ink.ns()));
+        let title = page_title("Settings", mtm);
         let subtitle = label(SUBTITLE, mtm);
         subtitle.setFont(Some(&theme::font(Typeface::Text, 13.0, theme::REGULAR)));
         subtitle.setTextColor(Some(&Colour::Muted.ns()));
@@ -476,7 +470,7 @@ impl SettingsWindow {
             .constraintEqualToAnchor(&visible_part.leadingAnchor())
             .setActive(true);
 
-        let window = empty_window(mtm);
+        let window = empty_window("Sturdy+ Settings", mtm);
         window.setContentView(Some(&scroll));
         let _ = self.ivars().window.set(window);
         let _ = self.ivars().controls.set(Controls {
@@ -671,41 +665,6 @@ impl SettingsWindow {
 
 // ----- Small helpers -----
 
-/// Creates the window, with a title bar and close button only.
-fn empty_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
-    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
-    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_WIDTH, 400.0));
-    // SAFETY: a normal window with valid settings.
-    let window = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        )
-    };
-    // Keep the window when closed, so it can be reopened. SAFETY:
-    // `SettingsWindow` owns it and frees it normally.
-    unsafe { window.setReleasedWhenClosed(false) };
-    // The title is kept for the Window menu but not shown, as the page has
-    // its own big heading. The title bar takes the window's cream colour.
-    window.setTitle(ns_string!("Sturdy+ Settings"));
-    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    window.setTitlebarAppearsTransparent(true);
-    window.setBackgroundColor(Some(&Colour::Canvas.ns()));
-    window
-}
-
-/// A column of views, left-aligned.
-fn column(views: &[&NSView], spacing: f64, mtm: MainThreadMarker) -> Retained<NSStackView> {
-    let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(views), mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(spacing);
-    stack
-}
-
 /// A white card holding `rows`, with lines between them.
 fn card(rows: &[Retained<NSView>], mtm: MainThreadMarker) -> Retained<Card> {
     let card = Card::new(CARD_WIDTH, mtm);
@@ -820,18 +779,6 @@ fn section_heading(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     heading
 }
 
-fn label(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
-    NSTextField::labelWithString(&NSString::from_str(text), mtm)
-}
-
-/// Small grey text that wraps onto more lines when needed.
-fn note(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let note = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
-    note.setFont(Some(&theme::font(Typeface::Text, 11.5, theme::REGULAR)));
-    note.setTextColor(Some(&Colour::Muted.ns()));
-    note
-}
-
 /// An on/off switch that reports to `optionChanged:`. `name` is what
 /// VoiceOver calls it.
 fn toggle(name: &str, target: &AnyObject, mtm: MainThreadMarker) -> Retained<Toggle> {
@@ -908,12 +855,6 @@ fn choose_picture_file(mtm: MainThreadMarker) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(panel.URL()?.path()?.to_string()))
-}
-
-fn fixed_width(view: &NSView, width: f64) {
-    view.widthAnchor()
-        .constraintEqualToConstant(width)
-        .setActive(true);
 }
 
 fn as_view<T: AsRef<NSView>>(item: &T) -> &NSView {

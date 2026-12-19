@@ -10,6 +10,7 @@ pub mod focus_log;
 pub mod lines;
 pub mod pet;
 pub mod settings;
+pub mod stats;
 pub mod storage;
 pub mod sweat;
 pub mod timer;

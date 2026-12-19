@@ -29,6 +29,7 @@ use crate::mac::menu_bar::MenuBar;
 use crate::mac::pet_controller::PetController;
 use crate::mac::pet_image::PetPicture;
 use crate::mac::settings_window::SettingsWindow;
+use crate::mac::stats_window::StatsWindow;
 use crate::mac::ticker::Ticker;
 use crate::mac::timer_window::TimerWindow;
 use crate::mac::{app_watch, clock, files, main_menu, sound};
@@ -63,6 +64,8 @@ pub struct AppState {
     pet_wanted: Cell<bool>,
     /// Built the first time it is opened.
     settings_window: OnceCell<Retained<SettingsWindow>>,
+    /// The same.
+    stats_window: OnceCell<Retained<StatsWindow>>,
     /// The repeating update. Only exists while the timer is running.
     ticker: RefCell<Option<Ticker>>,
 }
@@ -99,8 +102,21 @@ define_class!(
             // SAFETY: `frontAppChanged:` is defined below and accepts a
             // notification. This delegate lives until the app quits.
             unsafe { app_watch::on_front_app_changed(self, sel!(frontAppChanged:)) };
+            let delegate = Weak::new(self);
+            clock::on_new_day(move || {
+                if let Some(delegate) = delegate.load() {
+                    delegate.update_stats();
+                }
+            });
             self.refresh(clock::now());
             self.show_window();
+        }
+
+        /// The user came back to the app. The Stats window isn't kept up to
+        /// date while the app is hidden, so catch up.
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            self.update_stats();
         }
 
         /// Clicking the Dock icon brings the window back after it was closed.
@@ -188,6 +204,16 @@ define_class!(
             window.show();
         }
 
+        #[unsafe(method(showStats:))]
+        fn show_stats(&self, _sender: Option<&AnyObject>) {
+            let window = self
+                .ivars()
+                .stats_window
+                .get_or_init(|| StatsWindow::new(self.mtm()));
+            self.update_stats();
+            window.show();
+        }
+
         /// Lets the pet out or puts it away, until the app is restarted.
         /// Does nothing while the pet insists on being out.
         #[unsafe(method(togglePet:))]
@@ -228,6 +254,7 @@ impl AppDelegate {
             menu_bar: OnceCell::new(),
             pet: OnceCell::new(),
             settings_window: OnceCell::new(),
+            stats_window: OnceCell::new(),
             ticker: RefCell::new(None),
         });
         // SAFETY: calls NSObject's normal `init`.
@@ -268,8 +295,27 @@ impl AppDelegate {
         !spans.is_empty()
     }
 
-    /// Saves the focus log, if there is anything new in it.
+    /// Gives the Stats window the latest numbers, if it has been opened.
+    fn update_stats(&self) {
+        if let Some(window) = self.ivars().stats_window.get()
+            && let Some(path) = files::focus_log_path()
+        {
+            let history = self.ivars().focus_log.borrow().history(&path);
+            window.update(history, clock::local_time(clock::now()).day);
+        }
+    }
+
+    /// Saves the focus log, if there is anything new in it, and brings the
+    /// Stats window up to date if it is open.
     fn save_focus(&self, now: Duration) {
+        self.write_focus_log(now);
+        let stats = self.ivars().stats_window.get();
+        if stats.is_some_and(|window| window.is_visible()) {
+            self.update_stats();
+        }
+    }
+
+    fn write_focus_log(&self, now: Duration) {
         // If it fails, it is tried again at the next save.
         self.ivars().next_focus_save.set(now + FOCUS_SAVE_INTERVAL);
         // 10-second test sessions don't belong in anyone's stats.

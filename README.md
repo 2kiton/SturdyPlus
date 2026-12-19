@@ -50,6 +50,15 @@ something else before it gets there and it gives up.
 The list starts with Discord, Steam and Snapchat. Apps that aren't on it, such
 as web browsers, are always left alone.
 
+## Stats
+
+Choose **Stats…** in the menu bar countdown to see how much you focused on each
+day of the week, how many sessions you finished and your daily average. Use the
+arrows to look back at earlier weeks, or hover over a bar for the details.
+
+Only time with the focus timer running counts, not pauses or breaks. Your
+history stays on your Mac.
+
 ## Settings
 
 Open **Settings…** from the menu bar countdown, or press Cmd+, while the app

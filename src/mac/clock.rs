@@ -4,7 +4,13 @@
 //! For `now`, Rust's built-in `Instant` stops while a Mac is asleep, so a 25 minute
 //! session would silently grow if the lid was closed. This clock keeps going.
 
+use std::ptr::NonNull;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use block2::RcBlock;
+use objc2_foundation::{
+    NSCalendarDayChangedNotification, NSNotification, NSNotificationCenter, NSOperationQueue,
+};
 
 use crate::logic::day::{Day, LocalTime};
 
@@ -20,6 +26,24 @@ pub fn now() -> Duration {
     // This clock exists on every supported macOS version, so it can't fail.
     assert_eq!(result, 0, "macOS could not read the clock");
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// Calls `action` whenever a new day begins, or on waking if the Mac slept
+/// through midnight. Keeps doing so until the app quits.
+pub fn on_new_day(action: impl Fn() + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| action());
+    // macOS may announce this from a background thread. The main queue makes
+    // sure the action runs on the main thread, where windows must be changed.
+    // SAFETY: a constant provided by macOS, and the block matches what it
+    // expects. It is only ever run on the main thread, where it was made.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSCalendarDayChangedNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        );
+    }
 }
 
 /// The date and time of day at `moment`, in the Mac's time zone.

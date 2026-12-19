@@ -57,7 +57,23 @@ impl Day {
 
     /// The day before this one.
     pub fn previous(self) -> Self {
-        Self(self.0 - 1)
+        self.plus(-1)
+    }
+
+    /// The day this many days later, or earlier if negative.
+    pub fn plus(self, days: i64) -> Self {
+        Self(self.0 + days)
+    }
+
+    /// The day of the week: 0 is Monday and 6 is Sunday.
+    pub fn weekday(self) -> usize {
+        // Day 0, 1 January 1970, was a Thursday, which is 3.
+        (self.0 + 3).rem_euclid(7) as usize
+    }
+
+    /// The Monday of the week this day is in.
+    pub fn monday(self) -> Self {
+        self.plus(-(self.weekday() as i64))
     }
 }
 
@@ -117,6 +133,17 @@ mod tests {
             Day::from_date(2027, 3, 1).previous().to_string(),
             "2027-02-28"
         );
+    }
+
+    #[test]
+    fn knows_the_day_of_the_week() {
+        let saturday = Day::from_date(2026, 12, 19);
+        assert_eq!(saturday.weekday(), 5);
+        assert_eq!(saturday.monday(), Day::from_date(2026, 12, 14));
+        assert_eq!(saturday.monday().monday(), saturday.monday());
+        // Sunday ends a week rather than starting one.
+        assert_eq!(saturday.plus(1).monday(), saturday.monday());
+        assert_eq!(saturday.plus(2).weekday(), 0);
     }
 
     #[test]

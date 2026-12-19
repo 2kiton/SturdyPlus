@@ -18,8 +18,9 @@ pub fn install(app: &NSApplication, mtm: MainThreadMarker) {
 
     // The first menu is always the app's own menu.
     let app_menu = add_menu(&menu_bar, "Sturdy+", mtm);
-    // Settings is ours, not built in. Without a target, macOS passes it
-    // along until it reaches `app.rs`, which has `showSettings:`.
+    // These two are ours, not built in. Without a target, macOS passes them
+    // along until they reach `app.rs`, which has both methods.
+    add_item(&app_menu, "Stats…", sel!(showStats:), "", mtm);
     add_item(&app_menu, "Settings…", sel!(showSettings:), ",", mtm);
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     add_item(&app_menu, "Hide Sturdy+", sel!(hide:), "h", mtm);
@@ -48,7 +49,8 @@ fn add_menu(menu_bar: &NSMenu, title: &str, mtm: MainThreadMarker) -> Retained<N
     menu
 }
 
-/// Adds one command to a menu. `key` is the shortcut, used with Cmd.
+/// Adds one command to a menu. `key` is the shortcut, used with Cmd, or empty
+/// for none.
 ///
 /// `action` is the name of a command. No target is set, so macOS passes it to
 /// whichever window or app can handle it.
