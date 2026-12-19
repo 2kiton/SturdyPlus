@@ -8,4 +8,5 @@
 pub mod lines;
 pub mod pet;
 pub mod settings;
+pub mod sweat;
 pub mod timer;

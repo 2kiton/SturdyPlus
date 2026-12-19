@@ -32,7 +32,7 @@ timer: click the countdown to bring the window back, control the timer or quit.
 ## The pet
 
 The pet wanders around your screen and has opinions. You can drag it
-somewhere else, but it won't like it.
+somewhere else, but it will sweat and struggle.
 
 While the timer is waiting for you to start or resume a focus session, you can
 let the pet out or put it away with **Show Pet** and **Hide Pet** in the menu

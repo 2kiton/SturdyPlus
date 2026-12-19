@@ -1,4 +1,5 @@
-//! Creates the see-through windows that the pet and its speech bubble use.
+//! Creates the see-through windows for the pet, its speech bubble and its
+//! drops of sweat.
 //!
 //! They float above other apps' windows, even full-screen ones. They have no
 //! title bar or background, so only what is drawn in them can be seen.

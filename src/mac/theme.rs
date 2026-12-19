@@ -63,6 +63,10 @@ pub enum Colour {
     CitrusButton,
     /// Terracotta, for warnings and removing things.
     Clay,
+    /// The pet's drops of sweat, and the highlight on them. They float over
+    /// other apps, so they are strong enough to see on white and on black.
+    Sweat,
+    SweatShine,
 }
 
 impl Colour {
@@ -83,6 +87,8 @@ impl Colour {
             Self::MossButton => (0x2e6b4c, 0x72cf8c),
             Self::CitrusButton => (0x8f6214, 0xc4da84),
             Self::Clay => (0xcf6a50, 0xf08d73),
+            Self::Sweat => (0x3d9be0, 0x3d9be0),
+            Self::SweatShine => (0xbfe4fb, 0xbfe4fb),
         }
     }
 

@@ -2,7 +2,7 @@
 //!
 //!   mouse in `pet_panel.rs`, or the passing of time
 //!   -> `PetController` here -> `logic/pet.rs`
-//!   -> `redraw`, which moves the pet's window and speech bubble
+//!   -> `redraw`, which moves the pet's window, speech bubble and sweat
 //!
 //! `app.rs` creates one of these, tells it what the timer is doing, and
 //! which app to chase. The chase itself is run from here: aiming at the
@@ -13,16 +13,18 @@ use std::time::Duration;
 
 use objc2::rc::{Retained, Weak};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::NSEvent;
+use objc2_app_kit::{NSEvent, NSWorkspace};
 use objc2_foundation::{NSObject, NSTimer};
 
 use crate::logic::lines::{self, Mood};
 use crate::logic::pet::{PET_SIZE, Pet, Point, Pose};
+use crate::logic::sweat::Sweat;
 use crate::logic::timer::PhaseEnded;
 use crate::mac::app_watch::{self, OtherApp};
 use crate::mac::pet_image::PetPicture;
 use crate::mac::pet_panel::{MouseAction, PetPanel};
 use crate::mac::speech_bubble::SpeechBubble;
+use crate::mac::sweat_panel::SweatPanel;
 use crate::mac::ticker::Ticker;
 use crate::mac::{clock, screens};
 
@@ -44,6 +46,9 @@ pub struct PetState {
     /// back to it.
     panel: OnceCell<PetPanel>,
     bubble: SpeechBubble,
+    /// The drops that fly off while it is dragged, and their window.
+    sweat: RefCell<Sweat>,
+    sweat_panel: SweatPanel,
     /// The repeating update, and whether it is the fast one. `None` while the
     /// pet is hidden.
     ticker: RefCell<Option<(Ticker, bool)>>,
@@ -74,6 +79,7 @@ define_class!(
         fn tick(&self, _timer: &NSTimer) {
             let now = clock::now();
             let arrived = self.ivars().pet.borrow_mut().update(now);
+            self.update_sweat(now);
             if arrived {
                 self.catch_prey();
             } else if now >= self.ivars().next_aim.get() {
@@ -92,6 +98,8 @@ impl PetController {
             pet: RefCell::new(Pet::new(area, clock::now(), fastrand::Rng::new())),
             panel: OnceCell::new(),
             bubble: SpeechBubble::new(mtm),
+            sweat: RefCell::new(Sweat::new(fastrand::Rng::new())),
+            sweat_panel: SweatPanel::new(mtm),
             ticker: RefCell::new(None),
             shown: Cell::new(None),
             grabbed_at: Cell::new(Point { x: 0.0, y: 0.0 }),
@@ -146,6 +154,8 @@ impl PetController {
             state.shown.set(None);
             self.panel().hide();
             state.bubble.hide();
+            state.sweat.borrow_mut().clear();
+            state.sweat_panel.hide();
         }
     }
 
@@ -300,6 +310,15 @@ impl PetController {
         self.redraw();
     }
 
+    /// Moves the drops of sweat along, adding more while the pet is held.
+    fn update_sweat(&self, now: Duration) {
+        let state = self.ivars();
+        // Leave them out if "Reduce motion" is on in System Settings.
+        let struggling = state.pet.borrow().is_held()
+            && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        state.sweat.borrow_mut().update(struggling, now);
+    }
+
     /// Makes the screen match the pet. Call after anything changes.
     fn redraw(&self) {
         if !self.is_visible() {
@@ -315,6 +334,11 @@ impl PetController {
             let area = screens::area_at(self.middle(), self.mtm());
             state.bubble.update(pose.speech, pose.resting, area);
         }
+        let sweat = state.sweat.borrow();
+        state.sweat_panel.update(sweat.drops(), pose.resting);
+        // Let the last drops fall smoothly after the pet is put down.
+        let moving = moving || !sweat.drops().is_empty();
+        drop(sweat);
 
         // Switch between fast and slow updates when the pet starts or stops.
         let is_fast = state.ticker.borrow().as_ref().map(|(_, fast)| *fast);

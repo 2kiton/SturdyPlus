@@ -227,6 +227,11 @@ impl Pet {
         !matches!(self.activity, Activity::Idle { .. })
     }
 
+    /// Whether the user is holding it with the mouse.
+    pub fn is_held(&self) -> bool {
+        matches!(self.activity, Activity::Held { .. })
+    }
+
     // ----- Things that happen to the pet -----
 
     /// Tells the pet what the user is doing, so its idle lines make sense.
@@ -857,7 +862,9 @@ mod tests {
     #[test]
     fn follows_the_mouse_and_complains_when_held() {
         let mut test = Test::new(13);
+        assert!(!test.pet.is_held());
         test.pet.pick_up(test.now);
+        assert!(test.pet.is_held());
         test.pet.drag_to(Point { x: 200.0, y: 300.0 });
         assert_eq!(test.pet.position, Point { x: 200.0, y: 300.0 });
         test.run(0.5);
@@ -872,6 +879,7 @@ mod tests {
         assert_eq!(test.pet.position, Point { x: 0.0, y: 704.0 });
 
         test.pet.put_down(test.now);
+        assert!(!test.pet.is_held());
         assert!(!test.pet.is_moving());
         assert_ne!(test.speech(), Some(lines::HELD));
         // The mouse no longer moves it.

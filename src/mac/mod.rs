@@ -24,6 +24,7 @@ mod screens;
 mod settings_window;
 mod sound;
 mod speech_bubble;
+mod sweat_panel;
 mod theme;
 mod ticker;
 mod timer_window;
