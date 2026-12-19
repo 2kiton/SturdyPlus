@@ -128,7 +128,6 @@ impl MenuBar {
         &self,
         timer: &PomodoroTimer,
         pet_visible: bool,
-        pet_can_hide: bool,
         now: Duration,
         mtm: MainThreadMarker,
     ) {
@@ -149,7 +148,7 @@ impl MenuBar {
             ),
             start_text: labels::start_button_text(timer),
             pet_visible,
-            pet_can_hide,
+            pet_can_hide: timer.pet_can_hide(),
         };
         if self.shown.borrow().as_ref() == Some(&new) {
             return;
@@ -168,13 +167,10 @@ impl MenuBar {
         self.start_item
             .setTitle(&NSString::from_str(new.start_text));
 
-        self.pet_item.setTitle(if !new.pet_can_hide {
-            ns_string!("Pet Is Staying Out")
-        } else if new.pet_visible {
-            ns_string!("Hide Pet")
-        } else {
-            ns_string!("Show Pet")
-        });
+        self.pet_item
+            .setTitle(&NSString::from_str(labels::pet_button_text(
+                new.pet_visible,
+            )));
         // Without an action, macOS greys the item out.
         let action = new.pet_can_hide.then(|| sel!(togglePet:));
         // SAFETY: the item's target has this method (see `new`).

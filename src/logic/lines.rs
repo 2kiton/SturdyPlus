@@ -28,14 +28,6 @@ pub enum Mood {
     Resting,
 }
 
-impl Mood {
-    /// Whether the pet may be put away. It insists on being out while the
-    /// user is working or resting.
-    pub fn pet_can_hide(self) -> bool {
-        self == Mood::Waiting
-    }
-}
-
 const WAITING: &[&str] = &[
     "Whenever you are ready bro...",
     "Enough doomscrolling, get to studying!",
@@ -113,13 +105,6 @@ mod tests {
             }
             assert_eq!(heard.len(), lines.len(), "some lines are never said");
         }
-    }
-
-    #[test]
-    fn the_pet_can_only_hide_while_waiting() {
-        assert!(Mood::Waiting.pet_can_hide());
-        assert!(!Mood::Working.pet_can_hide());
-        assert!(!Mood::Resting.pet_can_hide());
     }
 
     /// Doesn't check the words themselves, so lines can be reworded freely.

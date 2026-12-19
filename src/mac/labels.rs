@@ -29,3 +29,8 @@ pub fn progress_text(timer: &PomodoroTimer) -> String {
     let (done, goal) = timer.progress();
     format!("{done} of {goal} focus sessions done")
 }
+
+/// The button and menu item that let the pet out or put it away.
+pub fn pet_button_text(pet_visible: bool) -> &'static str {
+    if pet_visible { "Hide Pet" } else { "Show Pet" }
+}

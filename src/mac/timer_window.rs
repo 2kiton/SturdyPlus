@@ -29,6 +29,11 @@ const COUNTDOWN_FONT_SIZE: f64 = 60.0;
 const PROGRESS_FONT_SIZE: f64 = 12.0;
 /// Wide enough for "Resume", so the buttons don't shift when the text changes.
 const START_BUTTON_WIDTH: f64 = 104.0;
+/// The same, for "Hide Pet" and "Show Pet".
+const PET_BUTTON_WIDTH: f64 = 84.0;
+/// Shown when hovering over the pet button while it is greyed out.
+const PET_LOCKED_HINT: &str =
+    "The pet stays out from the start of a focus session until your break is over.";
 
 /// The window, plus the parts of it whose contents change.
 pub struct TimerWindow {
@@ -38,13 +43,14 @@ pub struct TimerWindow {
     progress_bar: Retained<ProgressBar>,
     progress_label: Retained<NSTextField>,
     start_button: Retained<PillButton>,
+    pet_button: Retained<PillButton>,
 }
 
 impl TimerWindow {
     /// Builds the window without showing it.
     ///
     /// `target` is the object that receives button clicks. It must have the
-    /// methods `startOrPause:`, `skipPhase:` and `resetPhase:`.
+    /// methods `startOrPause:`, `skipPhase:`, `resetPhase:` and `togglePet:`.
     pub fn new(target: &AnyObject, mtm: MainThreadMarker) -> Self {
         // --- What it shows ---
         let phase_pill = PhasePill::new(mtm);
@@ -65,7 +71,7 @@ impl TimerWindow {
 
         // --- Buttons ---
         // SAFETY: `target` has every action used here; see above.
-        let (reset_button, start_button, skip_button) = unsafe {
+        let (reset_button, start_button, skip_button, pet_button) = unsafe {
             (
                 PillButton::new(
                     "Reset",
@@ -82,11 +88,20 @@ impl TimerWindow {
                     mtm,
                 ),
                 PillButton::new("Skip", ButtonStyle::Outlined, sel!(skipPhase:), target, mtm),
+                PillButton::new(
+                    labels::pet_button_text(true),
+                    ButtonStyle::Outlined,
+                    sel!(togglePet:),
+                    target,
+                    mtm,
+                ),
             )
         };
         // "\r" is the Return key.
         start_button.setKeyEquivalent(ns_string!("\r"));
         start_button.set_min_width(START_BUTTON_WIDTH);
+        pet_button.make_small();
+        pet_button.set_min_width(PET_BUTTON_WIDTH);
 
         // --- Layout: a row of buttons inside a column ---
         let buttons = NSStackView::stackViewWithViews(
@@ -106,6 +121,7 @@ impl TimerWindow {
                 as_view(&progress_bar),
                 as_view(&progress_label),
                 &buttons,
+                as_view(&**pet_button),
             ]),
             mtm,
         );
@@ -115,6 +131,7 @@ impl TimerWindow {
         column.setCustomSpacing_afterView(2.0, &phase_pill);
         column.setCustomSpacing_afterView(14.0, &countdown_label);
         column.setCustomSpacing_afterView(20.0, &progress_label);
+        column.setCustomSpacing_afterView(12.0, &buttons);
         column.setEdgeInsets(NSEdgeInsets {
             top: TITLE_BAR_ROOM + 4.0,
             left: PADDING,
@@ -148,6 +165,7 @@ impl TimerWindow {
             progress_bar,
             progress_label,
             start_button,
+            pet_button,
         }
     }
 
@@ -156,8 +174,8 @@ impl TimerWindow {
         self.window.makeKeyAndOrderFront(None);
     }
 
-    /// Updates everything to match the timer.
-    pub fn update(&self, timer: &PomodoroTimer, now: Duration) {
+    /// Updates everything to match the timer, and whether the pet is out.
+    pub fn update(&self, timer: &PomodoroTimer, pet_visible: bool, now: Duration) {
         // Moss green for focus, citrus gold for breaks.
         let colour = theme::phase_colour(timer.phase());
 
@@ -191,6 +209,17 @@ impl TimerWindow {
             .set_style(ButtonStyle::Filled(theme::phase_button_colour(
                 timer.phase(),
             )));
+
+        self.pet_button
+            .set_title(labels::pet_button_text(pet_visible));
+        let can_hide = timer.pet_can_hide();
+        // This runs several times a second, so leave the button alone unless
+        // something changed.
+        if self.pet_button.isEnabled() != can_hide {
+            self.pet_button.set_usable(can_hide);
+            let hint = (!can_hide).then(|| NSString::from_str(PET_LOCKED_HINT));
+            self.pet_button.setToolTip(hint.as_deref());
+        }
     }
 }
 

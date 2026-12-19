@@ -128,6 +128,13 @@ impl PomodoroTimer {
         matches!(self.state, State::Paused { .. })
     }
 
+    /// Whether a focus session is next and hasn't been started. This is the
+    /// only time the pet may be put away: not once the session is running or
+    /// paused, and not during a break, even before the break is started.
+    pub fn pet_can_hide(&self) -> bool {
+        self.phase == Phase::Focus && self.state == State::Ready
+    }
+
     /// Focus sessions finished in this cycle, and how many are needed for a
     /// long break. For example, (1, 4) is shown as "1 of 4".
     pub fn progress(&self) -> (u32, u32) {
@@ -618,6 +625,30 @@ mod tests {
         assert_eq!(timer.fraction_done(secs(500)), 1.0);
         timer.reset(secs(500));
         assert_eq!(timer.fraction_done(secs(500)), 0.0);
+    }
+
+    #[test]
+    fn the_pet_can_only_hide_before_a_focus_session_starts() {
+        let mut timer = PomodoroTimer::new(test_config());
+        assert!(timer.pet_can_hide());
+        timer.start(secs(0));
+        assert!(!timer.pet_can_hide());
+        timer.pause(secs(10));
+        assert!(!timer.pet_can_hide());
+        timer.reset(secs(10)); // Back to waiting for Start.
+        assert!(timer.pet_can_hide());
+
+        // Not during a break, whether waiting, running or paused.
+        let mut now = secs(20);
+        assert_eq!(finish_phase(&mut timer, &mut now), Phase::ShortBreak);
+        assert!(!timer.pet_can_hide());
+        timer.start(now);
+        assert!(!timer.pet_can_hide());
+        timer.pause(now + secs(5));
+        assert!(!timer.pet_can_hide());
+        // Until the next focus session is waiting.
+        assert_eq!(finish_phase(&mut timer, &mut now), Phase::Focus);
+        assert!(timer.pet_can_hide());
     }
 
     /// The total focus time collected, and how many sessions it finished.

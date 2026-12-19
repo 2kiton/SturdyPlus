@@ -34,10 +34,10 @@ timer: click the countdown to bring the window back, control the timer or quit.
 The pet wanders around your screen and has opinions. You can drag it
 somewhere else, but it will sweat and struggle.
 
-While the timer is waiting for you to start or resume a focus session, you can
-let the pet out or put it away with **Show Pet** and **Hide Pet** in the menu
-bar countdown. During focus sessions and breaks it is always out, and there is
-no getting rid of it.
+Before you start a focus session, you can put the pet away or let it out with
+the **Hide Pet** button in the timer window, or in the menu bar countdown. Once
+the session starts, the button is greyed out: the pet stays out until your
+break is over, even if you pause.
 
 When you open an app on its list during a focus session, it shouts
 "LOCK TF IN!!!", runs to the app's close button and quits the app. Switch to

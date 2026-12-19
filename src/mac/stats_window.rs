@@ -248,8 +248,11 @@ impl StatsWindow {
         parts
             .dates_label
             .setStringValue(&NSString::from_str(&week.dates(today)));
-        set_enabled(&parts.earlier, stats::has_earlier(&history, today, back));
-        set_enabled(&parts.later, back > 0);
+        // Greyed out when there is nowhere to go.
+        parts
+            .earlier
+            .set_usable(stats::has_earlier(&history, today, back));
+        parts.later.set_usable(back > 0);
 
         for ((day, total), bar) in week.days().zip(&parts.bars) {
             let empty = total.focus.is_zero();
@@ -275,10 +278,4 @@ impl StatsWindow {
             field.setStringValue(&NSString::from_str(text));
         }
     }
-}
-
-/// Greys out a button that has nowhere to go.
-fn set_enabled(button: &PillButton, enabled: bool) {
-    button.setEnabled(enabled);
-    button.setAlphaValue(if enabled { 1.0 } else { 0.4 });
 }

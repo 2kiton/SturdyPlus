@@ -178,6 +178,12 @@ impl PillButton {
         self.invalidateIntrinsicContentSize();
     }
 
+    /// Greys the button out and stops it working, or brings it back.
+    pub fn set_usable(&self, usable: bool) {
+        self.setEnabled(usable);
+        self.setAlphaValue(if usable { 1.0 } else { 0.4 });
+    }
+
     /// Switches to the smaller size.
     pub fn make_small(&self) {
         self.ivars().small.set(true);

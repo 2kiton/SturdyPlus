@@ -58,9 +58,9 @@ pub struct AppState {
     window: OnceCell<TimerWindow>,
     menu_bar: OnceCell<MenuBar>,
     pet: OnceCell<Retained<PetController>>,
-    /// Whether the user wants the pet out while the timer is waiting. Starts
-    /// as the setting for this; the menu bar can change it until the app is
-    /// restarted.
+    /// Whether the user wants the pet out before a focus session starts.
+    /// Begins as the setting for this; the timer window's button and the menu
+    /// bar can change it until the app is restarted.
     pet_wanted: Cell<bool>,
     /// Built the first time it is opened.
     settings_window: OnceCell<Retained<SettingsWindow>>,
@@ -218,7 +218,7 @@ define_class!(
         /// Does nothing while the pet insists on being out.
         #[unsafe(method(togglePet:))]
         fn toggle_pet(&self, _sender: Option<&AnyObject>) {
-            if self.mood().pet_can_hide() {
+            if self.ivars().timer.borrow().pet_can_hide() {
                 let wanted = &self.ivars().pet_wanted;
                 wanted.set(!wanted.get());
             }
@@ -348,18 +348,18 @@ impl AppDelegate {
         if just_stopped || now >= self.ivars().next_focus_save.get() {
             self.save_focus(now);
         }
-        // Before the menu bar, which shows whether the pet is out.
+        let timer = self.ivars().timer.borrow();
+        // Before the window and menu bar, which show whether the pet is out.
+        let pet_visible = !timer.pet_can_hide() || self.ivars().pet_wanted.get();
         if let Some(pet) = self.ivars().pet.get() {
             pet.set_mood(mood);
-            pet.set_visible(!mood.pet_can_hide() || self.ivars().pet_wanted.get());
+            pet.set_visible(pet_visible);
         }
-        let timer = self.ivars().timer.borrow();
         if let Some(window) = self.ivars().window.get() {
-            window.update(&timer, now);
+            window.update(&timer, pet_visible, now);
         }
         if let Some(menu_bar) = self.ivars().menu_bar.get() {
-            let pet_visible = self.ivars().pet.get().is_some_and(|pet| pet.is_visible());
-            menu_bar.update(&timer, pet_visible, mood.pet_can_hide(), now, self.mtm());
+            menu_bar.update(&timer, pet_visible, now, self.mtm());
         }
         // Starting or pausing the timer can change whether the pet may chase.
         self.update_hunt();
@@ -409,7 +409,7 @@ impl AppDelegate {
             .timer
             .borrow_mut()
             .set_config(timer_config(new));
-        // The switch takes over from any choice made in the menu bar.
+        // The switch takes over from any choice made with the pet button.
         if new.show_pet != old.show_pet {
             self.ivars().pet_wanted.set(new.show_pet);
         }
