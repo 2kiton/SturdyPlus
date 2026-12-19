@@ -4,7 +4,7 @@
 # Package names can't contain "+", so the code calls it "sturdy-plus".
 # The finished app will still be displayed as "Sturdy+".
 name = "sturdy-plus"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "A lightweight pomodoro timer with a hostile desktop pet"
 publish = false # Stops this from being uploaded to crates.io by accident.
