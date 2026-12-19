@@ -373,7 +373,7 @@ impl SettingsWindow {
         let pet_rows = [
             row(
                 "Show the pet while waiting",
-                Some("Always out during sessions and breaks."),
+                Some("The pet will stay VISIBLE during sessions and breaks."),
                 &[&show_pet],
                 mtm,
             ),
