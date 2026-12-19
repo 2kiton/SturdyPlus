@@ -9,7 +9,7 @@
 //! checking again whenever the user switches apps or the timer changes, and
 //! puts changes from the Settings window into effect (`apply_settings`).
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::time::Duration;
 
 use objc2::rc::{Retained, Weak};
@@ -45,6 +45,10 @@ pub struct AppState {
     window: OnceCell<TimerWindow>,
     menu_bar: OnceCell<MenuBar>,
     pet: OnceCell<Retained<PetController>>,
+    /// Whether the user wants the pet out while the timer is waiting. Starts
+    /// as the setting for this; the menu bar can change it until the app is
+    /// restarted.
+    pet_wanted: Cell<bool>,
     /// Built the first time it is opened.
     settings_window: OnceCell<Retained<SettingsWindow>>,
     /// The repeating update. Only exists while the timer is running.
@@ -79,7 +83,6 @@ define_class!(
             {
                 let settings = self.ivars().settings.borrow();
                 pet.set_picture(PetPicture::load(&settings));
-                pet.set_visible(settings.show_pet);
             }
             // SAFETY: `frontAppChanged:` is defined below and accepts a
             // notification. This delegate lives until the app quits.
@@ -165,10 +168,12 @@ define_class!(
         }
 
         /// Lets the pet out or puts it away, until the app is restarted.
+        /// Does nothing while the pet insists on being out.
         #[unsafe(method(togglePet:))]
         fn toggle_pet(&self, _sender: Option<&AnyObject>) {
-            if let Some(pet) = self.ivars().pet.get() {
-                pet.set_visible(!pet.is_visible());
+            if self.mood().pet_can_hide() {
+                let wanted = &self.ivars().pet_wanted;
+                wanted.set(!wanted.get());
             }
             self.refresh(clock::now());
         }
@@ -193,6 +198,7 @@ impl AppDelegate {
     fn new(settings: Settings, mtm: MainThreadMarker) -> Retained<Self> {
         let timer = PomodoroTimer::new(timer_config(&settings));
         let this = Self::alloc(mtm).set_ivars(AppState {
+            pet_wanted: Cell::new(settings.show_pet),
             settings: RefCell::new(settings),
             timer: RefCell::new(timer),
             window: OnceCell::new(),
@@ -228,23 +234,32 @@ impl AppDelegate {
         ended.is_some()
     }
 
+    /// What the user is doing, according to the timer.
+    fn mood(&self) -> Mood {
+        let timer = self.ivars().timer.borrow();
+        match timer.phase() {
+            Phase::Focus if timer.is_running() => Mood::Working,
+            Phase::Focus => Mood::Waiting,
+            // Even before Start is pressed: it has just announced the break.
+            Phase::ShortBreak | Phase::LongBreak => Mood::Resting,
+        }
+    }
+
     /// Makes everything on screen match the timer. Call after any change.
     fn refresh(&self, now: Duration) {
+        let mood = self.mood();
+        // Before the menu bar, which shows whether the pet is out.
+        if let Some(pet) = self.ivars().pet.get() {
+            pet.set_mood(mood);
+            pet.set_visible(!mood.pet_can_hide() || self.ivars().pet_wanted.get());
+        }
         let timer = self.ivars().timer.borrow();
         if let Some(window) = self.ivars().window.get() {
             window.update(&timer, now);
         }
         if let Some(menu_bar) = self.ivars().menu_bar.get() {
             let pet_visible = self.ivars().pet.get().is_some_and(|pet| pet.is_visible());
-            menu_bar.update(&timer, pet_visible, now, self.mtm());
-        }
-        if let Some(pet) = self.ivars().pet.get() {
-            pet.set_mood(match timer.phase() {
-                Phase::Focus if timer.is_running() => Mood::Working,
-                Phase::Focus => Mood::Waiting,
-                // Even before Start is pressed: it has just said "Break time".
-                Phase::ShortBreak | Phase::LongBreak => Mood::Resting,
-            });
+            menu_bar.update(&timer, pet_visible, mood.pet_can_hide(), now, self.mtm());
         }
         // Starting or pausing the timer can change whether the pet may chase.
         self.update_hunt();
@@ -294,17 +309,17 @@ impl AppDelegate {
             .timer
             .borrow_mut()
             .set_config(timer_config(new));
-        // Ticking "Show the pet" also lets it out now, and unticking puts it
-        // away, so the box always matches what is on screen.
-        if let Some(pet) = self.ivars().pet.get() {
-            if new.show_pet != old.show_pet {
-                pet.set_visible(new.show_pet);
-            }
-            if new.pet_picture != old.pet_picture || new.pet_faces != old.pet_faces {
-                pet.set_picture(PetPicture::load(new));
-            }
+        // The switch takes over from any choice made in the menu bar.
+        if new.show_pet != old.show_pet {
+            self.ivars().pet_wanted.set(new.show_pet);
         }
-        // Also checks again whether the pet should chase the app in front.
+        if let Some(pet) = self.ivars().pet.get()
+            && (new.pet_picture != old.pet_picture || new.pet_faces != old.pet_faces)
+        {
+            pet.set_picture(PetPicture::load(new));
+        }
+        // Lets the pet out or puts it away if that changed, and checks again
+        // whether it should chase the app in front.
         self.refresh(clock::now());
     }
 }

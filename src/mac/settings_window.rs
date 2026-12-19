@@ -346,7 +346,7 @@ impl SettingsWindow {
         let timer_card = card(&timer_rows, mtm);
 
         // --- Pet ---
-        let show_pet = toggle("Show the pet", target, mtm);
+        let show_pet = toggle("Show the pet while waiting", target, mtm);
         let chase_apps = popup(
             "Chase apps",
             &CHASE_CHOICES.map(|(title, _)| title),
@@ -376,8 +376,8 @@ impl SettingsWindow {
 
         let pet_rows = [
             row(
-                "Show the pet",
-                Some("It wanders around your screen."),
+                "Show the pet while waiting",
+                Some("It always comes out for focus sessions and breaks."),
                 &[&show_pet],
                 mtm,
             ),

@@ -26,7 +26,7 @@ use crate::logic::lines::{self, Mood};
 pub const PET_SIZE: f64 = 96.0;
 
 // ----- Movement. Speeds are in points per second. -----
-const WALK_SPEED: f64 = 48.0;
+const WALK_SPEED: f64 = 90.0;
 const CHASE_SPEED: f64 = 150.0;
 /// How long one hop takes while moving, in seconds.
 const HOP_SECONDS: f64 = 0.26;
@@ -630,7 +630,11 @@ mod tests {
         let start = test.pet.position;
         test.run(1.0);
         let walked = distance(start, test.pet.position);
-        assert!((47.0..50.0).contains(&walked), "walked {walked} points");
+        // Within a couple of frames of one second's walk.
+        assert!(
+            (walked - WALK_SPEED).abs() < WALK_SPEED * 0.04,
+            "walked {walked} points"
+        );
     }
 
     #[test]
@@ -703,7 +707,9 @@ mod tests {
         }
         test.now += Duration::from_secs(3600);
         test.pet.update(test.now);
-        assert!(distance(before, test.pet.position) < 5.0);
+        // At most one longest step, however long the sleep was.
+        let furthest = WALK_SPEED * MAX_STEP.as_secs_f64();
+        assert!(distance(before, test.pet.position) < furthest + 0.1);
     }
 
     #[test]

@@ -38,7 +38,8 @@ pub struct Settings {
     pub auto_start: bool,
     /// Whether to play a sound when a phase ends.
     pub sound: bool,
-    /// Whether the pet comes out when the app starts.
+    /// Whether the pet is out while the timer is waiting to start. During
+    /// focus sessions and breaks it is always out.
     pub show_pet: bool,
     /// When the pet goes after the apps in `hostile_apps`.
     pub chase_apps: ChaseApps,

@@ -27,13 +27,17 @@ each one, with a 15-minute break after every fourth. You can change all of
 these in Settings.
 
 The countdown also shows in the menu bar. Closing the window doesn't stop the
-timer: click the countdown to bring the window back, control the timer, hide
-the pet or quit.
+timer: click the countdown to bring the window back, control the timer or quit.
 
 ## The pet
 
 The pet wanders around your screen and has opinions. You can drag it
 somewhere else, but it won't like it.
+
+While the timer is waiting for you to start or resume a focus session, you can
+let the pet out or put it away with **Show Pet** and **Hide Pet** in the menu
+bar countdown. During focus sessions and breaks it is always out, and there is
+no getting rid of it.
 
 When you open an app on its list during a focus session, it shouts
 "LOCK TF IN!!!", runs to the app's close button and quits the app. Switch to
@@ -53,7 +57,8 @@ is in front. Changes are saved as you make them.
 
 - **Timer:** change the lengths, start the next phase automatically, or turn
   off the sound.
-- **Show the pet:** turn this off if you only want the timer.
+- **Show the pet while waiting:** turn this off to keep the pet away until you
+  start a focus session.
 - **Chase apps:** choose whether the pet chases apps only during focus
   sessions or whenever it is out.
 - **Distracting apps:** click **Add App…** to add one. Use an app's switch to
