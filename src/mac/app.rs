@@ -8,6 +8,9 @@
 //! It also decides when the pet chases the app in front (`update_hunt`),
 //! checking again whenever the user switches apps or the timer changes, and
 //! puts changes from the Settings window into effect (`apply_settings`).
+//!
+//! Time spent focusing goes from the timer to the focus log, which is saved
+//! about once a minute and whenever focusing stops (`record_focus`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::time::Duration;
@@ -18,6 +21,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate};
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSTimer};
 
+use crate::logic::focus_log::FocusLog;
 use crate::logic::lines::Mood;
 use crate::logic::settings::{ChaseApps, Settings};
 use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
@@ -33,6 +37,10 @@ use crate::mac::{app_watch, clock, files, main_menu, sound};
 /// display never visibly skips a number.
 const COUNTDOWN_INTERVAL: f64 = 0.25;
 
+/// How often the focus log is saved during a session. If the app crashes, at
+/// most this much is lost.
+const FOCUS_SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Everything the app needs to remember while it runs.
 ///
 /// macOS only gives us shared access to this, so values that change are
@@ -41,6 +49,10 @@ pub struct AppState {
     /// Changed by the Settings window.
     settings: RefCell<Settings>,
     timer: RefCell<PomodoroTimer>,
+    /// How much the user focused each day.
+    focus_log: RefCell<FocusLog>,
+    /// When to save it next, if the session is still going.
+    next_focus_save: Cell<Duration>,
     /// These three are empty until macOS says the app has finished launching.
     window: OnceCell<TimerWindow>,
     menu_bar: OnceCell<MenuBar>,
@@ -98,6 +110,15 @@ define_class!(
             false // We handled it, so macOS doesn't need to do anything.
         }
 
+        /// The app is about to quit: save the focus time since the last save.
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            let now = clock::now();
+            self.ivars().timer.borrow_mut().tick(now);
+            self.record_focus();
+            self.save_focus(now);
+        }
+
         /// A display was added, removed or resized.
         #[unsafe(method(applicationDidChangeScreenParameters:))]
         fn did_change_screens(&self, _notification: &NSNotification) {
@@ -141,7 +162,7 @@ define_class!(
             let now = clock::now();
             // Count a session that ran out just before the click.
             self.end_phase_if_due(now);
-            self.ivars().timer.borrow_mut().reset();
+            self.ivars().timer.borrow_mut().reset(now);
             self.refresh(now);
         }
 
@@ -201,6 +222,8 @@ impl AppDelegate {
             pet_wanted: Cell::new(settings.show_pet),
             settings: RefCell::new(settings),
             timer: RefCell::new(timer),
+            focus_log: RefCell::new(FocusLog::default()),
+            next_focus_save: Cell::new(Duration::ZERO),
             window: OnceCell::new(),
             menu_bar: OnceCell::new(),
             pet: OnceCell::new(),
@@ -234,6 +257,32 @@ impl AppDelegate {
         ended.is_some()
     }
 
+    /// Moves newly counted focus time from the timer to the log. Returns
+    /// whether there was any.
+    fn record_focus(&self) -> bool {
+        let spans = self.ivars().timer.borrow_mut().take_focus();
+        let mut log = self.ivars().focus_log.borrow_mut();
+        for span in &spans {
+            log.add(clock::local_time(span.ended_at), span.length, span.finished);
+        }
+        !spans.is_empty()
+    }
+
+    /// Saves the focus log, if there is anything new in it.
+    fn save_focus(&self, now: Duration) {
+        // If it fails, it is tried again at the next save.
+        self.ivars().next_focus_save.set(now + FOCUS_SAVE_INTERVAL);
+        // 10-second test sessions don't belong in anyone's stats.
+        if is_fast_test() {
+            return;
+        }
+        if let Some(path) = files::focus_log_path()
+            && let Err(error) = self.ivars().focus_log.borrow_mut().save(&path)
+        {
+            eprintln!("Could not save the focus log to {path:?}: {error}");
+        }
+    }
+
     /// What the user is doing, according to the timer.
     fn mood(&self) -> Mood {
         let timer = self.ivars().timer.borrow();
@@ -248,6 +297,11 @@ impl AppDelegate {
     /// Makes everything on screen match the timer. Call after any change.
     fn refresh(&self, now: Duration) {
         let mood = self.mood();
+        let focused = self.record_focus();
+        let just_stopped = focused && mood != Mood::Working;
+        if just_stopped || now >= self.ivars().next_focus_save.get() {
+            self.save_focus(now);
+        }
         // Before the menu bar, which shows whether the pet is out.
         if let Some(pet) = self.ivars().pet.get() {
             pet.set_mood(mood);
@@ -328,7 +382,7 @@ impl AppDelegate {
 ///
 /// Quitting ends the whole program from inside `app.run()`, so code placed
 /// after that line never runs. Anything that must happen on quit belongs in
-/// the delegate, in a method for `applicationWillTerminate:`.
+/// the delegate, in `will_terminate`.
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("the app must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -353,13 +407,16 @@ fn load_settings() -> Settings {
     }
 }
 
-/// The timer's part of the settings.
-///
 /// For testing, `STURDY_FAST=1 cargo run` makes every phase 10 seconds long.
 /// This only works in development builds, never in the released app.
+fn is_fast_test() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("STURDY_FAST").is_some()
+}
+
+/// The timer's part of the settings.
 fn timer_config(settings: &Settings) -> TimerConfig {
     let mut config = settings.timer_config();
-    if cfg!(debug_assertions) && std::env::var_os("STURDY_FAST").is_some() {
+    if is_fast_test() {
         let ten_seconds = Duration::from_secs(10);
         config.focus = ten_seconds;
         config.short_break = ten_seconds;

@@ -77,5 +77,5 @@ JPEG, WebP and GIF pictures up to 20 MB work, and animated GIFs play.
 ## Uninstalling
 
 Quit Sturdy+ and drag it from Applications to the Bin. To delete your settings
-too, choose **Go > Go to Folder…** in Finder, enter
+and focus history too, choose **Go > Go to Folder…** in Finder, enter
 `~/Library/Application Support`, and delete the **Sturdy+** folder.

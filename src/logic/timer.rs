@@ -72,6 +72,17 @@ pub struct PhaseEnded {
     pub next: Phase,
 }
 
+/// A stretch of time spent focusing, for the user's stats. Breaks, pauses and
+/// waiting for Start are left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusSpan {
+    /// When it ended, on the same clock as `now`.
+    pub ended_at: Duration,
+    pub length: Duration,
+    /// Whether it completed a focus session.
+    pub finished: bool,
+}
+
 /// The timer itself.
 #[derive(Debug)]
 pub struct PomodoroTimer {
@@ -83,6 +94,10 @@ pub struct PomodoroTimer {
     /// How long the current phase was when it started. Kept separately from
     /// `config` because new settings don't change a phase under way.
     started_length: Duration,
+    /// While running: the moment up to which focus time has been counted.
+    counted_to: Duration,
+    /// Focus time counted but not yet collected with `take_focus`.
+    focus: Vec<FocusSpan>,
 }
 
 impl PomodoroTimer {
@@ -94,6 +109,8 @@ impl PomodoroTimer {
             state: State::Ready,
             completed_focus: 0,
             started_length: Duration::ZERO,
+            counted_to: Duration::ZERO,
+            focus: Vec::new(),
         }
     }
 
@@ -146,6 +163,7 @@ impl PomodoroTimer {
             self.started_length = self.config.length_of(self.phase);
         }
         if !self.is_running() {
+            self.counted_to = now;
             self.state = State::Running {
                 ends_at: now + self.remaining(now),
             };
@@ -157,6 +175,7 @@ impl PomodoroTimer {
     /// Call `tick` first when handling a click. Otherwise, with auto-start
     /// on, a click just after time runs out would not pause the next phase.
     pub fn pause(&mut self, now: Duration) {
+        self.count_focus(now, false);
         let remaining = self.remaining(now);
         // If time has already run out, leave it for `tick` to finish.
         if self.is_running() && !remaining.is_zero() {
@@ -166,7 +185,9 @@ impl PomodoroTimer {
 
     /// Puts the current phase back to its full length and stops it.
     /// Finished focus sessions still count towards the long break.
-    pub fn reset(&mut self) {
+    /// The time spent on it so far still counts in the stats.
+    pub fn reset(&mut self, now: Duration) {
+        self.count_focus(now, false);
         self.state = State::Ready;
     }
 
@@ -187,6 +208,7 @@ impl PomodoroTimer {
     /// phase per call, so waking from a long sleep never skips several.
     pub fn tick(&mut self, now: Duration) -> Option<PhaseEnded> {
         if !self.is_running() || !self.remaining(now).is_zero() {
+            self.count_focus(now, false);
             return None;
         }
         let finished = self.phase;
@@ -197,6 +219,35 @@ impl PomodoroTimer {
         })
     }
 
+    /// Hands over the focus time counted since the last call. `tick` and the
+    /// buttons do the counting, so call this after any of them.
+    pub fn take_focus(&mut self) -> Vec<FocusSpan> {
+        std::mem::take(&mut self.focus)
+    }
+
+    /// Counts the focus time since it was last counted, if any.
+    ///
+    /// `finished` is true if the session is now complete.
+    fn count_focus(&mut self, now: Duration, finished: bool) {
+        let State::Running { ends_at } = self.state else {
+            return;
+        };
+        if self.phase != Phase::Focus {
+            return;
+        }
+        // The session stops at its end, even if the Mac slept for hours after.
+        let ended_at = now.min(ends_at);
+        let length = ended_at.saturating_sub(self.counted_to);
+        self.counted_to = ended_at;
+        if finished || !length.is_zero() {
+            self.focus.push(FocusSpan {
+                ended_at,
+                length,
+                finished,
+            });
+        }
+    }
+
     /// Applies new settings. A phase already under way keeps its old length;
     /// one that hasn't started uses the new length straight away.
     pub fn set_config(&mut self, config: TimerConfig) {
@@ -205,6 +256,7 @@ impl PomodoroTimer {
 
     /// Moves to the next phase. `completed` is false if it was skipped.
     fn advance(&mut self, now: Duration, completed: bool) {
+        self.count_focus(now, completed);
         let was_running = self.is_running();
 
         self.phase = match self.phase {
@@ -356,7 +408,7 @@ mod tests {
         finish_phase(&mut timer, &mut now); // Short break.
 
         timer.start(now);
-        timer.reset();
+        timer.reset(now);
         assert!(!timer.is_running());
         assert_eq!(timer.remaining(now), secs(100));
         // The earlier session still counts, so this one earns a long break.
@@ -430,7 +482,7 @@ mod tests {
         timer.start(secs(0));
         timer.set_config(longer);
         assert_eq!(timer.remaining(secs(0)), secs(100));
-        timer.reset();
+        timer.reset(secs(0));
         assert_eq!(timer.remaining(secs(0)), secs(200));
     }
 
@@ -514,7 +566,7 @@ mod tests {
         finish_phase(&mut timer, &mut now);
         timer.start(now);
         timer.pause(now + secs(4));
-        timer.reset();
+        timer.reset(now + secs(4));
         assert_eq!(timer.phase(), Phase::ShortBreak);
         assert_eq!(timer.remaining(now), secs(10));
     }
@@ -564,7 +616,87 @@ mod tests {
         // Time up shows a full bar, never more.
         timer.start(secs(90));
         assert_eq!(timer.fraction_done(secs(500)), 1.0);
-        timer.reset();
+        timer.reset(secs(500));
         assert_eq!(timer.fraction_done(secs(500)), 0.0);
+    }
+
+    /// The total focus time collected, and how many sessions it finished.
+    fn take_total(timer: &mut PomodoroTimer) -> (Duration, usize) {
+        let spans = timer.take_focus();
+        let finished = spans.iter().filter(|span| span.finished).count();
+        (spans.iter().map(|span| span.length).sum(), finished)
+    }
+
+    #[test]
+    fn counts_a_whole_session_once_however_often_it_updates() {
+        for updates_per_second in [1, 4, 60] {
+            let mut timer = PomodoroTimer::new(test_config());
+            let mut total = (secs(0), 0);
+            timer.start(secs(0));
+            for update in 0..=110 * updates_per_second {
+                timer.tick(Duration::from_secs_f64(
+                    f64::from(update) / f64::from(updates_per_second),
+                ));
+                let (length, finished) = take_total(&mut timer);
+                total = (total.0 + length, total.1 + finished);
+            }
+            assert_eq!(total, (secs(100), 1));
+        }
+    }
+
+    #[test]
+    fn counts_focus_before_a_pause_skip_or_reset_but_not_the_waiting() {
+        let mut timer = PomodoroTimer::new(test_config());
+        timer.tick(secs(50)); // Waiting for Start.
+        assert_eq!(take_total(&mut timer), (secs(0), 0));
+
+        timer.start(secs(100));
+        timer.pause(secs(130));
+        timer.tick(secs(500));
+        assert_eq!(take_total(&mut timer), (secs(30), 0));
+
+        timer.start(secs(600));
+        timer.reset(secs(605));
+        assert_eq!(take_total(&mut timer), (secs(5), 0));
+
+        timer.start(secs(700));
+        timer.skip(secs(720));
+        assert_eq!(take_total(&mut timer), (secs(20), 0));
+    }
+
+    #[test]
+    fn does_not_count_breaks() {
+        let mut timer = PomodoroTimer::new(test_config());
+        let mut now = secs(0);
+        finish_phase(&mut timer, &mut now);
+        assert_eq!(take_total(&mut timer), (secs(100), 1));
+        finish_phase(&mut timer, &mut now);
+        assert_eq!(take_total(&mut timer), (secs(0), 0));
+    }
+
+    #[test]
+    fn sleeping_past_the_end_only_counts_up_to_the_end() {
+        let mut timer = PomodoroTimer::new(auto_start_config());
+        timer.start(secs(0));
+        timer.tick(secs(40));
+        timer.tick(secs(9000));
+        let spans = timer.take_focus();
+        assert_eq!(
+            spans[1],
+            FocusSpan {
+                ended_at: secs(100),
+                length: secs(60),
+                finished: true,
+            }
+        );
+        assert_eq!(spans.len(), 2);
+    }
+
+    #[test]
+    fn skipping_just_after_time_ran_out_records_a_finished_session() {
+        let mut timer = PomodoroTimer::new(test_config());
+        timer.start(secs(0));
+        timer.skip(secs(101));
+        assert_eq!(take_total(&mut timer), (secs(100), 1));
     }
 }

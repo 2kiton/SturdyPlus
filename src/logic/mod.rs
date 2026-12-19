@@ -5,8 +5,11 @@
 //!
 //! Each file added to this folder must also be listed here.
 
+pub mod day;
+pub mod focus_log;
 pub mod lines;
 pub mod pet;
 pub mod settings;
+pub mod storage;
 pub mod sweat;
 pub mod timer;

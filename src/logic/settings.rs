@@ -6,14 +6,15 @@
 //! To add a setting, add a field to `Settings` and its default below. Files
 //! saved by older versions keep working, as missing settings use the default.
 
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::logic::pet::Facing;
+use crate::logic::storage;
 use crate::logic::timer::TimerConfig;
 
 /// The longest a phase can be: 24 hours. `timer.rs` has the same limit as a
@@ -222,23 +223,7 @@ impl Settings {
 
     /// Writes the settings to the file, creating its folder if needed.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let mut text = serde_json::to_string_pretty(self)?;
-        text.push('\n');
-
-        // Write a temporary file first, then swap it in. If the app crashed
-        // or the disk filled up half-way, the old settings would be intact.
-        // The process number makes the name unique, so two copies of the app
-        // saving at once can't write into the same temporary file.
-        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        let mut file = File::create(&temporary)?;
-        file.write_all(text.as_bytes())?;
-        // Wait until the data is really on the disk, not just queued, so that
-        // losing power can't leave an empty file after the swap.
-        file.sync_all()?;
-        fs::rename(&temporary, path)
+        storage::save_json(self, path)
     }
 }
 
@@ -246,30 +231,12 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logic::storage::TestFolder;
     use std::path::PathBuf;
 
-    /// A temporary folder that deletes itself when the test ends, so tests
-    /// never touch your real settings.
-    struct TestFolder(PathBuf);
-
-    impl TestFolder {
-        /// `name` must be different in each test, as tests run side by side.
-        fn new(name: &str) -> Self {
-            let unique = format!("sturdy-test-{}-{name}", std::process::id());
-            let folder = std::env::temp_dir().join(unique);
-            fs::create_dir_all(&folder).unwrap();
-            Self(folder)
-        }
-
-        fn settings_file(&self) -> PathBuf {
-            self.0.join("settings.json")
-        }
-    }
-
-    impl Drop for TestFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// Where a test keeps its settings.
+    fn settings_file(folder: &TestFolder) -> PathBuf {
+        folder.0.join("settings.json")
     }
 
     fn minutes(minutes: u64) -> Duration {
@@ -305,7 +272,7 @@ mod tests {
     #[test]
     fn saved_settings_are_the_same_when_loaded() {
         let folder = TestFolder::new("save-and-load");
-        let path = folder.settings_file();
+        let path = settings_file(&folder);
         // Every value differs from its default, so none can be missed.
         let settings = Settings {
             focus_minutes: 50,
@@ -348,7 +315,7 @@ mod tests {
     #[test]
     fn missing_settings_use_defaults_and_unknown_ones_are_ignored() {
         let folder = TestFolder::new("other-versions");
-        let path = folder.settings_file();
+        let path = settings_file(&folder);
         fs::write(&path, r#"{ "focus_minutes": 40, "from_the_future": 1 }"#).unwrap();
         assert_eq!(
             Settings::load_or_create(&path),
@@ -362,7 +329,7 @@ mod tests {
     #[test]
     fn a_damaged_file_gives_defaults_and_is_not_overwritten() {
         let folder = TestFolder::new("damaged");
-        let path = folder.settings_file();
+        let path = settings_file(&folder);
         // Not JSON, empty, a negative number, and text instead of a number.
         for damaged in [
             "{ focus_minutes: 40",
@@ -425,7 +392,7 @@ mod tests {
     #[test]
     fn hand_written_app_lists_are_understood() {
         let folder = TestFolder::new("hand-written-apps");
-        let path = folder.settings_file();
+        let path = settings_file(&folder);
         // `enabled` is left out of the second app, so it counts as on.
         fs::write(
             &path,
