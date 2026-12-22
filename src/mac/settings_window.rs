@@ -32,7 +32,7 @@ use crate::mac::cards::{CARD_INSET, Card, FlippedView};
 use crate::mac::page::{PAGE_PADDING, column, empty_window, fixed_width, label, note, page_title};
 use crate::mac::pet_image::{self, FILE_TYPES, PetPicture};
 use crate::mac::picture_well::{PictureWell, WELL_SIZE};
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 use crate::mac::widgets::{ButtonStyle, PillButton, Toggle};
 
 // Sizes are in points.

@@ -1,0 +1,456 @@
+//! Drawing on Windows: smooth shapes with Direct2D, and text with DirectWrite
+//! in the fonts built into the app.
+//!
+//! The timer window and the tray icon draw through a `Painter`. Each drawing
+//! starts with `begin`, which gives a `Canvas` to draw on, measured in DIPs
+//! ("device-independent pixels", 1/96 of an inch: Windows' equivalent of a
+//! macOS point). Direct2D scales them up on high-resolution screens.
+
+use std::cell::RefCell;
+
+use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1SolidColorBrush,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection,
+    IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::HDC;
+use windows::core::{Interface, PCWSTR, Result, w};
+
+/// Incline's fonts, built into the app so nothing needs installing. Their
+/// licences (SIL Open Font License) are in assets/fonts. Bricolage
+/// Grotesque, for headings, joins them when a window needs it.
+static TEXT_FONT: &[u8] = include_bytes!("../../assets/fonts/Inter.ttf");
+static MONO_FONT: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono.ttf");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typeface {
+    /// Inter: plain and clear, for ordinary text and buttons.
+    Text,
+    /// JetBrains Mono: every character equally wide, for the countdown.
+    Mono,
+}
+
+impl Typeface {
+    fn family(self) -> PCWSTR {
+        match self {
+            Self::Text => w!("Inter"),
+            Self::Mono => w!("JetBrains Mono"),
+        }
+    }
+}
+
+/// Font weights, as numbers like in CSS: 400 is regular, 700 is bold.
+pub const MEDIUM: u16 = 500;
+pub const SEMIBOLD: u16 = 600;
+pub const BOLD: u16 = 700;
+
+/// A font, its size in DIPs, and extra space between letters (negative
+/// pulls them closer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Font {
+    pub face: Typeface,
+    pub size: f32,
+    pub weight: u16,
+    pub spacing: f32,
+}
+
+/// Where text sits across its box. Up and down, it is always centred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Centre,
+}
+
+/// A rectangle from its left edge, top, width and height.
+pub fn rect(x: f32, y: f32, width: f32, height: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
+    }
+}
+
+/// Shrinks a rectangle by `by` on every side.
+pub fn inset(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.left + by,
+        top: r.top + by,
+        right: r.right - by,
+        bottom: r.bottom - by,
+    }
+}
+
+/// Draws for the whole app. Make one and share it.
+pub struct Painter {
+    factory: ID2D1Factory,
+    dwrite: IDWriteFactory5,
+    /// Our fonts, or `None` if they couldn't be loaded, in which case
+    /// Windows' own fonts stand in.
+    fonts: Option<IDWriteFontCollection>,
+    /// Text styles are kept once made, as the same few are used over and
+    /// over.
+    formats: RefCell<Vec<(Font, IDWriteTextFormat)>>,
+    /// Draws into windows. It is made again if the graphics card is reset.
+    window_target: RefCell<Option<ID2D1DCRenderTarget>>,
+}
+
+impl Painter {
+    /// Sets up Direct2D and DirectWrite and loads the fonts.
+    pub fn new() -> Result<Self> {
+        // SAFETY: plain calls that create objects, with valid settings.
+        let (factory, dwrite) = unsafe {
+            (
+                D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                DWriteCreateFactory::<IDWriteFactory5>(DWRITE_FACTORY_TYPE_SHARED)?,
+            )
+        };
+        let fonts = load_fonts(&dwrite)
+            .inspect_err(|error| eprintln!("Could not load the built-in fonts: {error}"))
+            .ok();
+        Ok(Self {
+            factory,
+            dwrite,
+            fonts,
+            formats: RefCell::new(Vec::new()),
+            window_target: RefCell::new(None),
+        })
+    }
+
+    /// Starts drawing into the part `area` (in pixels) of a window's device
+    /// context, on a screen with `dpi` dots per inch (96 is normal size).
+    pub fn begin(&self, hdc: HDC, area: &RECT, dpi: u32) -> Option<Canvas<'_>> {
+        let mut slot = self.window_target.borrow_mut();
+        if slot.is_none() {
+            *slot = self
+                .make_target(D2D1_ALPHA_MODE_IGNORE)
+                .inspect_err(|error| eprintln!("Could not start drawing: {error}"))
+                .ok();
+        }
+        let target = slot.clone()?;
+        drop(slot);
+        // ClearType: Windows' sharpest text, which needs a solid background.
+        self.start(target, hdc, area, dpi, true)
+    }
+
+    /// Starts drawing into a see-through picture, such as an icon. It is
+    /// measured in pixels, not DIPs.
+    pub fn begin_picture(&self, hdc: HDC, area: &RECT) -> Option<Canvas<'_>> {
+        let target = self
+            .make_target(D2D1_ALPHA_MODE_PREMULTIPLIED)
+            .inspect_err(|error| eprintln!("Could not start drawing an icon: {error}"))
+            .ok()?;
+        self.start(target, hdc, area, 96, false)
+    }
+
+    /// A "render target": what Direct2D draws into. A DC render target draws
+    /// into the older GDI system's device contexts, which is what Windows
+    /// gives us for buttons and icons.
+    fn make_target(&self, alpha: D2D1_ALPHA_MODE) -> Result<ID2D1DCRenderTarget> {
+        let properties = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: alpha,
+            },
+            dpiX: 0.0,
+            dpiY: 0.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        // SAFETY: the properties are valid and live during the call.
+        unsafe { self.factory.CreateDCRenderTarget(&properties) }
+    }
+
+    fn start(
+        &self,
+        target: ID2D1DCRenderTarget,
+        hdc: HDC,
+        area: &RECT,
+        dpi: u32,
+        cleartype: bool,
+    ) -> Option<Canvas<'_>> {
+        let scale = dpi as f32 / 96.0;
+        // SAFETY: `hdc` and `area` come from Windows and are valid for this
+        // drawing. Every `BeginDraw` is matched by `EndDraw` in `finish`.
+        unsafe {
+            target.SetDpi(dpi as f32, dpi as f32);
+            target.BindDC(hdc, area).ok()?;
+            let brush = target
+                .CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)
+                .ok()?;
+            target.SetTextAntialiasMode(if cleartype {
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            });
+            target.BeginDraw();
+            Some(Canvas {
+                painter: self,
+                target,
+                brush,
+                width: (area.right - area.left) as f32 / scale,
+                height: (area.bottom - area.top) as f32 / scale,
+            })
+        }
+    }
+
+    /// How wide and tall `words` are in `font`.
+    pub fn measure(&self, words: &str, font: Font) -> (f32, f32) {
+        let Some(layout) = self.layout(words, font, 10_000.0, 10_000.0, Align::Left) else {
+            return (0.0, 0.0);
+        };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `metrics` is a valid place to write the answer.
+        match unsafe { layout.GetMetrics(&mut metrics) } {
+            Ok(()) => (metrics.width, metrics.height),
+            Err(_) => (0.0, 0.0),
+        }
+    }
+
+    /// Lays out `words` in a box, ready to draw.
+    fn layout(
+        &self,
+        words: &str,
+        font: Font,
+        width: f32,
+        height: f32,
+        align: Align,
+    ) -> Option<IDWriteTextLayout> {
+        let format = self.format(font)?;
+        let text: Vec<u16> = words.encode_utf16().collect();
+        // SAFETY: plain calls on valid objects, with `text` alive throughout.
+        unsafe {
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&text, &format, width.max(0.0), height.max(0.0))
+                .ok()?;
+            layout
+                .SetTextAlignment(match align {
+                    Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                    Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
+                })
+                .ok()?;
+            if font.spacing != 0.0 {
+                // Letter spacing needs a newer kind of layout, from Windows 8.
+                let range = DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: text.len() as u32,
+                };
+                if let Ok(spaced) = layout.cast::<IDWriteTextLayout1>() {
+                    let _ = spaced.SetCharacterSpacing(0.0, font.spacing, 0.0, range);
+                }
+            }
+            Some(layout)
+        }
+    }
+
+    /// The text style for a font, made the first time it is needed.
+    fn format(&self, font: Font) -> Option<IDWriteTextFormat> {
+        if let Some((_, format)) = self.formats.borrow().iter().find(|(f, _)| *f == font) {
+            return Some(format.clone());
+        }
+        // SAFETY: plain calls with valid arguments.
+        let format = unsafe {
+            let format = self
+                .dwrite
+                .CreateTextFormat(
+                    font.face.family(),
+                    self.fonts.as_ref(),
+                    DWRITE_FONT_WEIGHT(i32::from(font.weight)),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    font.size,
+                    w!("en-gb"),
+                )
+                .ok()?;
+            // One line, centred up and down in its box.
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+            format
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
+                .ok()?;
+            format
+        };
+        self.formats.borrow_mut().push((font, format.clone()));
+        Some(format)
+    }
+}
+
+/// Loads the built-in fonts from inside the app into a "collection" that
+/// only this app can see.
+fn load_fonts(dwrite: &IDWriteFactory5) -> Result<IDWriteFontCollection> {
+    // SAFETY: the font data is `static`, so it outlives every use of it.
+    unsafe {
+        let loader = dwrite.CreateInMemoryFontFileLoader()?;
+        dwrite.RegisterFontFileLoader(&loader)?;
+        let builder = dwrite.CreateFontSetBuilder()?;
+        for bytes in [TEXT_FONT, MONO_FONT] {
+            let file = loader.CreateInMemoryFontFileReference(
+                dwrite,
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+                None,
+            )?;
+            // Each font has adjustable weight. Windows lists each of its
+            // named weights, such as Bold, as a separate font.
+            builder.AddFontFile(&file)?;
+        }
+        let set = builder.CreateFontSet()?;
+        dwrite.CreateFontCollectionFromFontSet(&set)?.cast()
+    }
+}
+
+/// Something being drawn. Call `finish` when done.
+pub struct Canvas<'a> {
+    painter: &'a Painter,
+    target: ID2D1DCRenderTarget,
+    /// One brush, recoloured for each shape.
+    brush: ID2D1SolidColorBrush,
+    /// The size of the area, in DIPs.
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Canvas<'_> {
+    /// Fills everything with one colour.
+    pub fn clear(&self, colour: D2D1_COLOR_F) {
+        // SAFETY: drawing is under way (see `Painter::start`).
+        unsafe { self.target.Clear(Some(&colour)) };
+    }
+
+    fn paint(&self, colour: D2D1_COLOR_F) -> &ID2D1SolidColorBrush {
+        // SAFETY: a plain call on a valid brush.
+        unsafe { self.brush.SetColor(&colour) };
+        &self.brush
+    }
+
+    /// Fills a rectangle with fully rounded ends.
+    pub fn pill(&self, area: D2D_RECT_F, colour: D2D1_COLOR_F) {
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target
+                .FillRoundedRectangle(&rounded(area), self.paint(colour))
+        };
+    }
+
+    /// Draws the outline of a pill shape, centred on its edge.
+    pub fn pill_outline(&self, area: D2D_RECT_F, colour: D2D1_COLOR_F, width: f32) {
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target
+                .DrawRoundedRectangle(&rounded(area), self.paint(colour), width, None)
+        };
+    }
+
+    /// Fills a rectangle with corners rounded by `radius`.
+    pub fn rounded_rect(&self, area: D2D_RECT_F, radius: f32, colour: D2D1_COLOR_F) {
+        let shape = D2D1_ROUNDED_RECT {
+            rect: area,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: drawing is under way.
+        unsafe { self.target.FillRoundedRectangle(&shape, self.paint(colour)) };
+    }
+
+    /// Draws the outline of a rectangle with rounded corners.
+    pub fn rounded_outline(&self, area: D2D_RECT_F, radius: f32, colour: D2D1_COLOR_F, width: f32) {
+        let shape = D2D1_ROUNDED_RECT {
+            rect: area,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target
+                .DrawRoundedRectangle(&shape, self.paint(colour), width, None)
+        };
+    }
+
+    /// A filled circle.
+    pub fn dot(&self, x: f32, y: f32, radius: f32, colour: D2D1_COLOR_F) {
+        // SAFETY: drawing is under way.
+        unsafe { self.target.FillEllipse(&circle(x, y, radius), self.paint(colour)) };
+    }
+
+    /// A circle's outline, centred on `radius`.
+    pub fn ring(&self, x: f32, y: f32, radius: f32, colour: D2D1_COLOR_F, width: f32) {
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target
+                .DrawEllipse(&circle(x, y, radius), self.paint(colour), width, None)
+        };
+    }
+
+    /// Writes one line of text in a box, centred up and down.
+    pub fn text(
+        &self,
+        words: &str,
+        font: Font,
+        colour: D2D1_COLOR_F,
+        area: D2D_RECT_F,
+        align: Align,
+    ) {
+        let width = area.right - area.left;
+        let height = area.bottom - area.top;
+        let Some(layout) = self.painter.layout(words, font, width, height, align) else {
+            return;
+        };
+        let origin = Vector2 {
+            x: area.left,
+            y: area.top,
+        };
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target.DrawTextLayout(
+                origin,
+                &layout,
+                self.paint(colour),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+    }
+
+    /// Finishes drawing and puts it on screen.
+    pub fn finish(self) {
+        // SAFETY: matches the `BeginDraw` in `Painter::start`.
+        if let Err(error) = unsafe { self.target.EndDraw(None, None) } {
+            // Usually the graphics card was reset. Start afresh next time.
+            eprintln!("Drawing failed: {error}");
+            self.painter.window_target.borrow_mut().take();
+        }
+    }
+}
+
+fn rounded(area: D2D_RECT_F) -> D2D1_ROUNDED_RECT {
+    let radius = (area.bottom - area.top) / 2.0;
+    D2D1_ROUNDED_RECT {
+        rect: area,
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+fn circle(x: f32, y: f32, radius: f32) -> D2D1_ELLIPSE {
+    D2D1_ELLIPSE {
+        point: Vector2 { x, y },
+        radiusX: radius,
+        radiusY: radius,
+    }
+}

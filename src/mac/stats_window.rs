@@ -19,7 +19,7 @@ use crate::logic::stats::{self, History, WEEKDAYS, Week};
 use crate::mac::cards::{CARD_INSET, Card};
 use crate::mac::day_bar::{DAY_BAR_WIDTH, DayBar, DayBarContents};
 use crate::mac::page::{self, PAGE_PADDING, column, fixed_width, label, note, page_title};
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 use crate::mac::widgets::{ButtonStyle, PillButton};
 
 const CARD_WIDTH: f64 = 7.0 * DAY_BAR_WIDTH + 2.0 * CARD_INSET;

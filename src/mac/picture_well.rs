@@ -16,7 +16,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSURL};
 
 use crate::mac::pet_image::{FILE_TYPES, PetPicture};
-use crate::mac::theme::Colour;
+use crate::mac::theme::{Colour, NsColour};
 
 /// The box's width and height, in points.
 pub const WELL_SIZE: f64 = 72.0;

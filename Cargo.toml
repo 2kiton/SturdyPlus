@@ -37,6 +37,36 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 # Lets the colours switch by themselves between Light and Dark Mode.
 block2 = "0.6"
 
+# Only on Windows, for `src/win/`. Microsoft's own library for using
+# Windows' building blocks from Rust. Each "feature" switches on one part,
+# which keeps building it quick.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Foundation_Numerics",            # Points, for drawing.
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",        # Drawing shapes, smoothly.
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",     # Drawing text, with the built-in fonts.
+    "Win32_Graphics_Dxgi_Common",     # Describes the pixels Direct2D draws.
+    "Win32_Graphics_Dwm",             # A dark title bar in Dark Mode.
+    "Win32_Graphics_Gdi",             # The older drawing system that windows still use.
+    "Win32_Media_Audio",              # Sounds.
+    "Win32_System_Com",               # Windows' system for sharing objects between parts of Windows.
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",          # Reading whether Dark Mode is on.
+    "Win32_System_Time",              # The local date and time.
+    "Win32_System_Ole",               # Needed by the next one.
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",# A clock that keeps going during sleep.
+    "Win32_UI_Accessibility",         # Telling screen readers what each control is.
+    "Win32_UI_Controls",              # Owner-drawn buttons.
+    "Win32_UI_HiDpi",                 # Sharp drawing on high-resolution screens.
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",                 # The icon in the notification area.
+    "Win32_UI_WindowsAndMessaging",   # Windows, menus and messages.
+]
+
 # Settings for `cargo build --release`, the version people actually run.
 # They make the build slower, but the app smaller and leaner.
 [profile.release]

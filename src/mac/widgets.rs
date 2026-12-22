@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSAttributedString, NSNumber, NSPoint, NSRect, NSSize, NSString};
 
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 
 // ----- Pill button -----
 

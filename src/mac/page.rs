@@ -11,7 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 
 /// Space between the page's contents and the edges of the window, in points.
 pub const PAGE_PADDING: f64 = 24.0;

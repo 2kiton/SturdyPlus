@@ -7,7 +7,9 @@
 
 pub mod day;
 pub mod focus_log;
+pub mod labels;
 pub mod lines;
+pub mod palette;
 pub mod pet;
 pub mod settings;
 pub mod stats;

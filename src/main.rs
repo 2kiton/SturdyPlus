@@ -11,6 +11,9 @@
 // Until the Windows side uses the rules, most of them look unused there.
 // Remove this once the Windows port is finished.
 #![cfg_attr(windows, allow(dead_code))]
+// On Windows, the finished app opens no black console window alongside it.
+// Development builds keep it, so messages from `eprintln!` can be seen.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod logic;
 #[cfg(target_os = "macos")]

@@ -14,7 +14,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::logic::pet::{PET_SIZE, Point};
 use crate::logic::sweat::{SWEAT_REACH, SweatDrop};
 use crate::mac::overlay;
-use crate::mac::theme::Colour;
+use crate::mac::theme::{Colour, NsColour};
 
 pub struct SweatPanel {
     panel: Retained<NSPanel>,

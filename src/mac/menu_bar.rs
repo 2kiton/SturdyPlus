@@ -16,7 +16,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSString, ns_string};
 
 use crate::logic::timer::{Phase, PomodoroTimer, format_countdown};
-use crate::mac::labels;
+use crate::logic::labels;
 
 /// The menu bar item, plus the parts of its menu whose text changes.
 pub struct MenuBar {

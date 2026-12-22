@@ -10,7 +10,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize, NSString};
 
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 
 // All sizes are in points, measured from the bottom of the column up.
 pub const DAY_BAR_WIDTH: f64 = 54.0;

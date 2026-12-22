@@ -1,6 +1,7 @@
 //! Wording shown in more than one place.
 //!
-//! The timer window and the menu bar both use these, so they always match.
+//! The timer window and the menu bar (or, on Windows, the tray icon) all use
+//! these, so they always match. Both the Mac and Windows versions share them.
 
 use crate::logic::timer::{Phase, PomodoroTimer};
 

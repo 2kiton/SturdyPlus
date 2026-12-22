@@ -15,7 +15,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use crate::mac::theme::Colour;
+use crate::mac::theme::{Colour, NsColour};
 
 /// How round the card's corners are, in points.
 const CORNER_RADIUS: f64 = 16.0;

@@ -1,9 +1,22 @@
-//! The Windows side of the app, the counterpart of `mac/`.
+//! The Windows side of the app: the timer window, the tray icon, and
+//! reading the clock and settings.
 //!
-//! It is still being written. For now the program only says so, which proves
-//! that the shared rules in `logic/` build and pass their tests on Windows.
+//! Code here displays things and passes events along. Decisions, such as
+//! when a break starts, belong in `logic/`, which the Mac version shares.
+//!
+//! Each file added to this folder must also be listed here.
 
-/// Starts the app.
+mod accessibility;
+mod app;
+mod clock;
+mod draw;
+mod files;
+mod sound;
+mod theme;
+mod timer_window;
+mod tray;
+
+/// Starts the app and keeps it running until the user quits.
 pub fn run() {
-    eprintln!("Sturdy+ for Windows isn't ready yet.");
+    app::run();
 }

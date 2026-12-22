@@ -18,7 +18,7 @@ use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize, NSString};
 
 use crate::logic::pet::{Area, PET_SIZE, Point};
 use crate::mac::overlay;
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 
 // All sizes are in points.
 const FONT_SIZE: f64 = 12.0;

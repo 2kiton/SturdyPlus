@@ -1,0 +1,310 @@
+//! Starts the Windows app and connects the timer logic to what's on screen.
+//! The Windows twin of `mac/app.rs`.
+//!
+//! How a click travels through the app:
+//!   button in `timer_window.rs`, or menu item in `tray.rs`
+//!   -> `handle` here, as a `Command` -> `logic/timer.rs`
+//!   -> `refresh`, which updates the window and tray icon to match.
+//!
+//! Time spent focusing goes from the timer to the focus log, which is saved
+//! about once a minute and whenever focusing stops (`record_focus`).
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, IsDialogMessageW, KillTimer, MSG, PostQuitMessage, SetTimer,
+    TranslateMessage,
+};
+
+use crate::logic::focus_log::FocusLog;
+use crate::logic::settings::Settings;
+use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
+use crate::win::draw::Painter;
+use crate::win::timer_window::{self, TimerWindow, View};
+use crate::win::tray::{Shown, Tray};
+use crate::win::{clock, files, sound};
+
+/// Milliseconds between updates of the countdown. Shorter than a second so
+/// the display never visibly skips a number.
+const COUNTDOWN_INTERVAL: u32 = 250;
+
+/// How often the focus log is saved during a session. If the app crashes, at
+/// most this much is lost.
+const FOCUS_SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Something the user asked for, from a button or the tray icon's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    StartOrPause,
+    Skip,
+    Reset,
+    ShowTimer,
+    Quit,
+}
+
+/// Everything the app needs to remember while it runs.
+///
+/// Windows calls back into the app from many places, so values that change
+/// are wrapped in a `RefCell`, which allows changing them safely.
+struct App {
+    settings: Settings,
+    timer: RefCell<PomodoroTimer>,
+    /// How much the user focused each day.
+    focus_log: RefCell<FocusLog>,
+    /// When to save it next, if the session is still going.
+    next_focus_save: Cell<Duration>,
+    window: Rc<TimerWindow>,
+    tray: Rc<Tray>,
+    /// The repeating update's number. Only exists while the timer is running.
+    ticker: Cell<Option<usize>>,
+}
+
+thread_local! {
+    /// The one copy of the app. Windows sends every message to the thread
+    /// that made the window, so it all happens on this one thread.
+    static APP: OnceCell<App> = const { OnceCell::new() };
+}
+
+/// Runs `action` with the app, once it has started.
+fn with_app(action: impl FnOnce(&App)) {
+    APP.with(|app| {
+        if let Some(app) = app.get() {
+            action(app);
+        }
+    });
+}
+
+/// Does what the user asked. Called by the window and the tray icon.
+pub fn handle(command: Command) {
+    with_app(|app| app.handle(command));
+}
+
+/// Starts the app and keeps it running until the user quits.
+pub fn run() {
+    // Draw sharply at every screen's own scale, instead of letting Windows
+    // blur an enlarged copy. Must come before any window is made.
+    // SAFETY: a plain call with a valid setting.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // COM is Windows' system for sharing objects between programs. The
+    // screen reader support in `accessibility.rs` needs it.
+    // SAFETY: a plain call, made once, before anything uses COM.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+
+    // Opening the app again shows the copy that's already running.
+    if timer_window::show_running_copy() {
+        return;
+    }
+
+    let painter = match Painter::new() {
+        Ok(painter) => Rc::new(painter),
+        Err(error) => {
+            eprintln!("Sturdy+ can't draw on this PC: {error}");
+            return;
+        }
+    };
+    let settings = load_settings();
+    let app = App {
+        timer: RefCell::new(PomodoroTimer::new(timer_config(&settings))),
+        settings,
+        focus_log: RefCell::new(FocusLog::default()),
+        next_focus_save: Cell::new(Duration::ZERO),
+        window: TimerWindow::new(Rc::clone(&painter)),
+        tray: Tray::new(painter),
+        ticker: Cell::new(None),
+    };
+    let window = app.window.hwnd();
+    APP.with(|cell| {
+        let _ = cell.set(app);
+    });
+    with_app(|app| {
+        app.refresh(clock::now());
+        app.window.show();
+    });
+    message_loop(window);
+}
+
+/// Hands each message from Windows to the window it's for, until `Quit`.
+fn message_loop(window: HWND) {
+    let mut message = MSG::default();
+    // SAFETY: `message` is a valid place for Windows to write each message.
+    // `GetMessageW` returns 0 when it's time to quit, and -1 on an error.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            // This lets Tab move between the buttons and Enter press them,
+            // as in a dialog box.
+            if !IsDialogMessageW(window, &message).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+impl App {
+    fn handle(&self, command: Command) {
+        let now = clock::now();
+        match command {
+            Command::StartOrPause => {
+                // If time ran out since the last screen update, the button
+                // still said "Pause", so pause instead of starting the next
+                // phase.
+                let just_ended = self.end_phase_if_due(now);
+                let mut timer = self.timer.borrow_mut();
+                if just_ended || timer.is_running() {
+                    timer.pause(now);
+                } else {
+                    timer.start(now);
+                }
+            }
+            Command::Skip => self.timer.borrow_mut().skip(now),
+            Command::Reset => {
+                // Count a session that ran out just before the click.
+                self.end_phase_if_due(now);
+                self.timer.borrow_mut().reset(now);
+            }
+            Command::ShowTimer => {
+                self.window.show();
+                return;
+            }
+            Command::Quit => {
+                self.quit(now);
+                return;
+            }
+        }
+        self.refresh(now);
+    }
+
+    /// Saves what needs saving, removes the tray icon and ends the app.
+    fn quit(&self, now: Duration) {
+        self.timer.borrow_mut().tick(now);
+        self.record_focus();
+        self.write_focus_log(now);
+        self.stop_ticker();
+        self.tray.remove();
+        // SAFETY: a plain call. The message loop in `run` ends when it sees
+        // the quit message.
+        unsafe { PostQuitMessage(0) };
+    }
+
+    /// Moves to the next phase if time has run out. If so, plays the sound if
+    /// it is turned on. Returns whether it ended.
+    fn end_phase_if_due(&self, now: Duration) -> bool {
+        let ended = self.timer.borrow_mut().tick(now);
+        if let Some(ended) = ended
+            && self.settings.sound
+        {
+            sound::play_phase_end(ended);
+        }
+        ended.is_some()
+    }
+
+    /// Moves newly counted focus time from the timer to the log. Returns
+    /// whether there was any.
+    fn record_focus(&self) -> bool {
+        let spans = self.timer.borrow_mut().take_focus();
+        let mut log = self.focus_log.borrow_mut();
+        for span in &spans {
+            log.add(clock::local_time(span.ended_at), span.length, span.finished);
+        }
+        !spans.is_empty()
+    }
+
+    fn write_focus_log(&self, now: Duration) {
+        // If it fails, it is tried again at the next save.
+        self.next_focus_save.set(now + FOCUS_SAVE_INTERVAL);
+        // 10-second test sessions don't belong in anyone's stats.
+        if is_fast_test() {
+            return;
+        }
+        if let Some(path) = files::focus_log_path()
+            && let Err(error) = self.focus_log.borrow_mut().save(&path)
+        {
+            eprintln!("Could not save the focus log to {path:?}: {error}");
+        }
+    }
+
+    /// Makes everything on screen match the timer. Call after any change.
+    fn refresh(&self, now: Duration) {
+        let focusing = {
+            let timer = self.timer.borrow();
+            timer.phase() == Phase::Focus && timer.is_running()
+        };
+        let just_stopped = self.record_focus() && !focusing;
+        if just_stopped || now >= self.next_focus_save.get() {
+            self.write_focus_log(now);
+        }
+
+        // Let go of the timer before updating the screen (see `Shown::of`).
+        let (view, shown, running) = {
+            let timer = self.timer.borrow();
+            (View::of(&timer, now), Shown::of(&timer, now), timer.is_running())
+        };
+        self.window.update(view);
+        self.tray.update(shown);
+
+        // Only keep updating while there is a countdown to show.
+        if !running {
+            self.stop_ticker();
+        } else if self.ticker.get().is_none() {
+            // SAFETY: `on_tick` matches what Windows expects. With no window
+            // given, Windows picks the timer's number and returns it.
+            let id = unsafe { SetTimer(None, 0, COUNTDOWN_INTERVAL, Some(on_tick)) };
+            if id != 0 {
+                self.ticker.set(Some(id));
+            }
+        }
+    }
+
+    fn stop_ticker(&self) {
+        if let Some(id) = self.ticker.take() {
+            // SAFETY: `id` came from `SetTimer` and hasn't been stopped yet.
+            let _ = unsafe { KillTimer(None, id) };
+        }
+    }
+}
+
+/// Called by Windows four times a second while the timer runs.
+extern "system" fn on_tick(_window: HWND, _message: u32, _id: usize, _time: u32) {
+    with_app(|app| {
+        let now = clock::now();
+        app.end_phase_if_due(now);
+        app.refresh(now);
+    });
+}
+
+/// Reads the user's settings from their file.
+///
+/// Unlike on the Mac, a missing file isn't created yet. The Windows version
+/// has no Settings window so far, and its list of apps to close will be
+/// different, so it waits until it knows what to write.
+fn load_settings() -> Settings {
+    match files::settings_path() {
+        Some(path) if path.exists() => Settings::load_or_create(&path),
+        _ => Settings::default(),
+    }
+}
+
+/// For testing, `STURDY_FAST=1 cargo run` makes every phase 10 seconds long.
+/// This only works in development builds, never in the released app.
+fn is_fast_test() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("STURDY_FAST").is_some()
+}
+
+/// The timer's part of the settings.
+fn timer_config(settings: &Settings) -> TimerConfig {
+    let mut config = settings.timer_config();
+    if is_fast_test() {
+        let ten_seconds = Duration::from_secs(10);
+        config.focus = ten_seconds;
+        config.short_break = ten_seconds;
+        config.long_break = ten_seconds;
+    }
+    config
+}

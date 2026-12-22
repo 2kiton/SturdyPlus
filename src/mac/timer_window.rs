@@ -15,8 +15,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use crate::logic::timer::{PomodoroTimer, format_countdown};
-use crate::mac::labels;
-use crate::mac::theme::{self, Colour, Typeface};
+use crate::logic::labels;
+use crate::mac::theme::{self, Colour, NsColour, Typeface};
 use crate::mac::widgets::{ButtonStyle, PhasePill, PillButton, ProgressBar};
 
 // Sizes are in points, macOS's unit of length (1 point = 2 pixels on Retina).

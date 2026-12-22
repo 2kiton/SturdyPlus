@@ -4,7 +4,8 @@
 //! from here, so they stay consistent. The colours switch by themselves
 //! between macOS's Light and Dark Mode.
 //!
-//! The values come from Incline's `src/app/globals.css` and `layout.tsx`.
+//! The colour values are in `logic/palette.rs`, shared with Windows. The
+//! fonts come from Incline's `layout.tsx`.
 
 use std::cell::OnceCell;
 use std::ptr::NonNull;
@@ -24,112 +25,37 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNumber, NSString,
 };
 
-use crate::logic::timer::Phase;
-
 // ----- Colours -----
 
-/// Incline's colours. Each has a light and a dark version, as hex codes.
-// Some colours are only used by the Settings window and speech bubble,
-// which take on this style next.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Colour {
-    /// The window background: warm cream, or green-tinted charcoal.
-    Canvas,
-    /// Cards on top of the background.
-    Surface,
-    /// Tracks, chips and quiet fills.
-    Surface2,
-    /// Borders.
-    Line,
-    /// Dividers inside a card.
-    LineSoft,
-    /// Main text.
-    Ink,
-    /// Secondary text.
-    Muted,
-    /// The quietest text, such as small labels.
-    Faint,
-    /// The main accent: sage green, used for focus.
-    Moss,
-    /// A darker moss, for pressed buttons.
-    MossDeep,
-    /// Warm gold, used for breaks.
-    Citrus,
-    /// Moss and Citrus as a filled button's background. In Light Mode they
-    /// are deeper than the plain colours, so the button's light words stand
-    /// out clearly (at least 4.5 to 1, the usual rule for readable text).
-    MossButton,
-    CitrusButton,
-    /// Terracotta, for warnings and removing things.
-    Clay,
-    /// The pet's drops of sweat, and the highlight on them. They float over
-    /// other apps, so they are strong enough to see on white and on black.
-    Sweat,
-    SweatShine,
-}
+// The colour table itself is shared with Windows, in `logic/palette.rs`.
+pub use crate::logic::palette::{Colour, phase_button_colour, phase_colour};
 
-impl Colour {
-    /// (light, dark) as 0xRRGGBB.
-    fn hex(self) -> (u32, u32) {
-        match self {
-            Self::Canvas => (0xfaf6ef, 0x101412),
-            Self::Surface => (0xffffff, 0x18201c),
-            Self::Surface2 => (0xf1eadd, 0x222b26),
-            Self::Line => (0xe5dcca, 0x303b34),
-            Self::LineSoft => (0xeee6d7, 0x28332d),
-            Self::Ink => (0x2e2a24, 0xedf3ee),
-            Self::Muted => (0x7c7268, 0xa4b3a9),
-            Self::Faint => (0xa89c8c, 0x728178),
-            Self::Moss => (0x4f9e74, 0x72cf8c),
-            Self::MossDeep => (0x2e6b4c, 0x3f8856),
-            Self::Citrus => (0xcf9a34, 0xc4da84),
-            Self::MossButton => (0x2e6b4c, 0x72cf8c),
-            Self::CitrusButton => (0x8f6214, 0xc4da84),
-            Self::Clay => (0xcf6a50, 0xf08d73),
-            Self::Sweat => (0x3d9be0, 0x3d9be0),
-            Self::SweatShine => (0xbfe4fb, 0xbfe4fb),
-        }
-    }
-
+/// Turns one of the shared colours into one AppKit can draw with.
+///
+/// Files that call `.ns()` or `.with_alpha()` need `use ... theme::NsColour`.
+pub trait NsColour: Sized {
     /// The colour as AppKit uses it. It is worked out again each time it is
     /// drawn, so it always matches the current Light or Dark Mode.
-    pub fn ns(self) -> Retained<NSColor> {
+    fn ns(self) -> Retained<NSColor> {
         self.with_alpha(1.0)
     }
 
     /// The colour, partly see-through. `alpha` 0.15 is a soft tint.
-    pub fn with_alpha(self, alpha: f64) -> Retained<NSColor> {
-        let (light, dark) = self.hex();
+    fn with_alpha(self, alpha: f64) -> Retained<NSColor>;
+}
+
+impl NsColour for Colour {
+    fn with_alpha(self, alpha: f64) -> Retained<NSColor> {
         let provider = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
             // SAFETY: macOS passes a valid appearance that lives during the call.
             let appearance = unsafe { appearance.as_ref() };
-            let hex = if is_dark(appearance) { dark } else { light };
-            let colour = from_hex(hex, alpha);
+            let colour = from_hex(self.pick(is_dark(appearance)), alpha);
             // macOS expects a colour it doesn't have to free, so this one is
             // handed to the current "autorelease pool", which frees it later.
             NonNull::new(Retained::autorelease_ptr(colour)).expect("a colour was just made")
         });
         // SAFETY: the block always returns a valid colour.
         unsafe { NSColor::colorWithName_dynamicProvider(None, &provider) }
-    }
-}
-
-/// The colour that goes with a timer phase: moss for focus, citrus for
-/// breaks.
-pub fn phase_colour(phase: Phase) -> Colour {
-    match phase {
-        Phase::Focus => Colour::Moss,
-        Phase::ShortBreak | Phase::LongBreak => Colour::Citrus,
-    }
-}
-
-/// The background for the main button in a timer phase: a readable
-/// version of `phase_colour`.
-pub fn phase_button_colour(phase: Phase) -> Colour {
-    match phase {
-        Phase::Focus => Colour::MossButton,
-        Phase::ShortBreak | Phase::LongBreak => Colour::CitrusButton,
     }
 }
 
@@ -145,25 +71,6 @@ fn is_dark(appearance: &NSAppearance) -> bool {
 fn from_hex(hex: u32, alpha: f64) -> Retained<NSColor> {
     let channel = |shift: u32| f64::from((hex >> shift) & 0xff) / 255.0;
     NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), alpha)
-}
-
-/// How easy one colour is to read on another, from 1 (not at all) to 21
-/// (black on white). The usual rule for text is at least 4.5.
-#[cfg(test)]
-fn contrast(a: u32, b: u32) -> f64 {
-    let luminance = |hex: u32| {
-        let channel = |shift: u32| {
-            let c = f64::from((hex >> shift) & 0xff) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    };
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 // ----- Fonts -----
@@ -288,34 +195,5 @@ pub fn styled(
             &NSString::from_str(text),
             Some(&attributes),
         )
-    }
-}
-
-// Tests: run with `cargo test`. Not included in the finished app.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn button_words_are_readable_in_both_modes() {
-        // A filled button writes its words in the Canvas colour.
-        let (canvas_light, canvas_dark) = Colour::Canvas.hex();
-        for button in [Colour::MossButton, Colour::CitrusButton] {
-            let (light, dark) = button.hex();
-            assert!(
-                contrast(canvas_light, light) >= 4.5,
-                "{button:?} in Light Mode"
-            );
-            assert!(
-                contrast(canvas_dark, dark) >= 4.5,
-                "{button:?} in Dark Mode"
-            );
-        }
-    }
-
-    #[test]
-    fn contrast_matches_known_values() {
-        assert!((contrast(0x000000, 0xffffff) - 21.0).abs() < 0.01);
-        assert!((contrast(0x777777, 0x777777) - 1.0).abs() < 0.01);
     }
 }

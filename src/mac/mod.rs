@@ -13,7 +13,6 @@ mod cards;
 mod clock;
 mod day_bar;
 mod files;
-mod labels;
 mod main_menu;
 mod menu_bar;
 mod overlay;
