@@ -1,11 +1,17 @@
-# Publishes a downloadable .dmg to the repo's Releases page whenever a version
-# tag such as v0.1.0 is pushed:
+# Publishes the downloads to the repo's Releases page whenever a version tag
+# such as v0.1.0 is pushed:
 #
 #     git tag v0.1.0
 #     git push origin v0.1.0
 #
-# The tag must match the version in Cargo.toml, so the app, the .dmg and the
-# release all carry the same number. Progress shows in the repo's Actions tab.
+# Two machines build at the same time: a Mac makes the .dmg, and a Windows PC
+# makes a .zip for Intel/AMD PCs and one for ARM PCs. Once both are done, a
+# third step publishes all three files together, so a release never has only
+# some of them. If anything fails, nothing is published.
+#
+# The tag must match the version in Cargo.toml, so the app, the downloads and
+# the release all carry the same number. Progress shows in the repo's Actions
+# tab.
 
 name: Release
 
@@ -13,13 +19,13 @@ on:
   push:
     tags: ["v*"]
 
-# Allows the job to create the release and upload the .dmg to it. Nothing
-# else in the repo can be changed.
+# Allows the publishing step to create the release and upload the files to
+# it. Nothing else in the repo can be changed.
 permissions:
   contents: write
 
 jobs:
-  release:
+  mac:
     # A Mac with an Apple chip, provided free by GitHub.
     runs-on: macos-15
     steps:
@@ -53,14 +59,90 @@ jobs:
       - name: Make the .dmg
         run: scripts/make_dmg.sh
 
+      # Hands the .dmg to the publishing step below.
+      - name: Keep the .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: target/Sturdy-plus-*.dmg
+          if-no-files-found: error
+
+  windows:
+    # A Windows PC with an Intel/AMD chip, provided free by GitHub. It also
+    # builds the ARM version: Rust can build for the other chip, and
+    # Microsoft's C++ build tools for both are already installed.
+    runs-on: windows-latest
+    # Bash comes with Git for Windows, so the tag check reads like the Mac's.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Check the tag matches Cargo.toml
+        run: |
+          VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+          if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $VERSION. Make them match."
+            exit 1
+          fi
+
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+      # The tests run on this PC's own chip. The shared rules are the same on
+      # both, and the ARM version is tried by hand before each release.
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Build for Intel/AMD and ARM
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          cargo build --release --locked --target aarch64-pc-windows-msvc
+
+      - name: Make the .zip files
+        shell: pwsh
+        run: |
+          scripts/make_zip.ps1 -Target x86_64-pc-windows-msvc
+          scripts/make_zip.ps1 -Target aarch64-pc-windows-msvc
+
+      # Hands the .zip files to the publishing step below.
+      - name: Keep the .zip files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/Sturdy-plus-*.zip
+          if-no-files-found: error
+
+  publish:
+    # Waits for both builds, and runs only if both worked.
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    steps:
+      # Collects the .dmg and both .zip files into one folder.
+      - name: Get the downloads
+        uses: actions/download-artifact@v4
+        with:
+          path: downloads
+          merge-multiple: true
+
       # `gh` (GitHub's command line tool) is already installed on the runner.
+      # The code isn't fetched here, so it is told which repo to publish to.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" target/Sturdy-plus-*.dmg \
-            --title "Sturdy+ ${GITHUB_REF_NAME#v}" \
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" downloads/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Sturdy+ $VERSION" \
             --generate-notes \
-            --notes "Download **Sturdy-plus-${GITHUB_REF_NAME#v}.dmg** below. It runs on macOS 14 or later, on Apple and Intel Macs.
+            --notes "**Mac:** download **Sturdy-plus-$VERSION.dmg** below. It runs on macOS 14 or later, on Apple and Intel Macs. The app isn't notarised by Apple, so macOS blocks it the first time. To open it: try to open it once, then go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 
-          The app isn't notarised by Apple, so macOS blocks it the first time. To open it: try to open it once, then go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. See the README for details."
+          **Windows:** download **Sturdy-plus-$VERSION-windows-x64.zip** for most PCs, or **...-windows-arm64.zip** if your PC has an ARM chip (**Settings > System > About** says \"ARM-based processor\"). Unzip it and open **Sturdy+.exe**. Windows may warn that it protected your PC, because the program isn't signed: click **More info**, then **Run anyway**.
+
+          See the README for details."

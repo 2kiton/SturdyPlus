@@ -4,3 +4,9 @@
 # The oldest macOS version the app supports. Older Macs will refuse to open it
 # with a clear message, instead of crashing on features they don't have.
 MACOSX_DEPLOYMENT_TARGET = "14.0"
+
+# On Windows, build Microsoft's C runtime into Sturdy+.exe. Otherwise the
+# program needs VCRUNTIME140.dll, which many PCs don't have, and refuses to
+# start there. Costs about 100 KB.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
