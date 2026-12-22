@@ -25,6 +25,10 @@ pub const PIXEL_ART_SIZE: u32 = 128;
 const COPY_PREFIX: &str = "pet-";
 
 /// Whether a file's name says it is one of the kinds of picture allowed.
+// The Mac checks this while a file is dragged over the picture box, to refuse
+// other files there and then. Windows only learns of a file once it is
+// dropped, and `import` explains then if it isn't a picture.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn is_picture_file(path: &Path) -> bool {
     picture_type(path).is_some()
 }

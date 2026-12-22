@@ -5,12 +5,8 @@
 //!   system. No macOS or Windows code.
 //! - `mac/`: everything the user sees on a Mac, plus anything that talks to
 //!   macOS. Only built on macOS.
-//! - `win/`: the same for Windows. Only built on Windows, and still being
-//!   written.
+//! - `win/`: the same for Windows. Only built on Windows.
 
-// Until the Windows side uses the rules, most of them look unused there.
-// Remove this once the Windows port is finished.
-#![cfg_attr(windows, allow(dead_code))]
 // On Windows, the finished app opens no black console window alongside it.
 // Development builds keep it, so messages from `eprintln!` can be seen.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
