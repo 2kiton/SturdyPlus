@@ -6,7 +6,7 @@
 //! name for people, such as "Discord", comes from the description stored
 //! inside the program file, which is also what Task Manager shows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::{
@@ -14,7 +14,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::{
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, w};
 
@@ -52,11 +54,30 @@ pub fn open_apps(skip: impl Fn(&str) -> bool) -> Vec<Candidate> {
     apps
 }
 
-/// Asks the user to pick a program file. `None` if they cancel.
+/// Asks the user to pick a program file. `None` if they cancel, or if what
+/// they picked isn't a program, which is explained to them.
 ///
 /// Picking a shortcut, such as one in the Start menu, gives the program it
 /// opens.
 pub fn choose_program(owner: HWND) -> Option<Candidate> {
+    let path = choose_file(owner)?;
+    let is_program = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    if !is_program {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        show_problem(
+            owner,
+            &format!("{name} isn't a program"),
+            "Choose an app's program file, whose name ends in \".exe\".",
+        );
+        return None;
+    }
+    Candidate::of(&path)
+}
+
+/// Windows' file dialog, showing programs. `None` if the user cancels.
+fn choose_file(owner: HWND) -> Option<PathBuf> {
     let types = [COMDLG_FILTERSPEC {
         pszName: w!("Programs"),
         pszSpec: w!("*.exe"),
@@ -68,6 +89,10 @@ pub fn choose_program(owner: HWND) -> Option<Candidate> {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dialog.SetFileTypes(&types).ok()?;
+        // Only real files, not things such as Store apps that have no
+        // program file to recognise them by.
+        let options = dialog.GetOptions().unwrap_or_default();
+        let _ = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
         let _ = dialog.SetTitle(w!("Choose an app for the pet to chase"));
         let _ = dialog.SetOkButtonLabel(w!("Add"));
         // Fails if the user cancels.
@@ -76,7 +101,7 @@ pub fn choose_program(owner: HWND) -> Option<Candidate> {
         let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let text = path.to_string();
         CoTaskMemFree(Some(path.0 as *const _));
-        Candidate::of(Path::new(&text.ok()?))
+        Some(PathBuf::from(text.ok()?))
     }
 }
 

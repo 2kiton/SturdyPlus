@@ -20,6 +20,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -31,7 +32,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_UP,
+    GetDoubleClickTime, GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BN_CLICKED, BN_DOUBLECLICKED, BN_KILLFOCUS, BN_SETFOCUS, BS_NOTIFY,
@@ -157,6 +158,14 @@ pub struct SettingsWindow {
     /// True while this file itself changes a number box's text, so that
     /// isn't mistaken for typing.
     filling_in: Cell<bool>,
+    /// True while the app rows are being made again, so moving focus out
+    /// of the way doesn't scroll the page.
+    rebuilding: Cell<bool>,
+    /// When the app rows were last made again. A click on a row soon after
+    /// is ignored: it is most likely the second half of a double-click on
+    /// the Remove button that was there before, and would remove the next
+    /// app, whose button is now in its place.
+    rebuilt_at: Cell<Option<Instant>>,
 }
 
 impl SettingsWindow {
@@ -178,6 +187,8 @@ impl SettingsWindow {
             focused_field: Cell::new(None),
             last_focus: Cell::new(HWND::default()),
             filling_in: Cell::new(false),
+            rebuilding: Cell::new(false),
+            rebuilt_at: Cell::new(None),
         });
         // SAFETY: the class and window settings are valid. The window keeps
         // a pointer to `this`, which lives as long as the app (see `app.rs`),
@@ -297,6 +308,8 @@ impl SettingsWindow {
             .enumerate()
             .find(|(_, row)| row.remove == focus || row.switch == focus)
             .map(|(index, row)| (index, row.switch == focus));
+        // The page stays where it is while the rows are swapped.
+        self.rebuilding.set(true);
         // SAFETY: plain calls on our own controls. Focus is moved off a row
         // before it goes, so Windows doesn't lose track of it.
         unsafe {
@@ -311,6 +324,8 @@ impl SettingsWindow {
         self.make_app_rows();
         self.fit(Placement::KeepTop);
         self.redraw_all();
+        self.rebuilding.set(false);
+        self.rebuilt_at.set(Some(Instant::now()));
 
         if let Some((index, was_switch)) = focused {
             let target = {
@@ -346,16 +361,20 @@ impl SettingsWindow {
             let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
             for (index, app) in apps.iter().enumerate().take(MOST_APPS) {
                 let index = index as u16;
+                // In a control's text, "&" marks the next letter as a key
+                // that presses it, so an "&" in a name is doubled to mean
+                // just "&". Screen readers read "&&" as "&".
+                let name = app.name.replace('&', "&&");
                 // The button only says "Remove"; this says which app.
                 let remove = child(
                     hwnd,
                     instance,
                     w!("BUTTON"),
-                    &format!("{} {}", form::REMOVE, app.name),
+                    &format!("{} {name}", form::REMOVE),
                     style,
                     ID_APP_REMOVE + index,
                 );
-                let switch = child(hwnd, instance, w!("BUTTON"), &app.name, style, ID_APP_SWITCH + index);
+                let switch = child(hwnd, instance, w!("BUTTON"), &name, style, ID_APP_SWITCH + index);
                 for control in [remove, switch] {
                     press_reliably(control);
                     let _ = SetWindowPos(
@@ -537,8 +556,16 @@ impl SettingsWindow {
             let room = work.bottom - work.top - border_height - px(SCREEN_MARGIN);
             let view = px(page_height).min(room.max(px(SMALLEST_VIEW)));
 
+            // If the whole page fits, the window shows exactly all of it.
+            // (Turning whole pixels back into DIPs could come out a hair
+            // short at some scales, which would show a scroll bar.)
+            let shown = if view >= px(page_height) {
+                page_height
+            } else {
+                view as f32 / scale
+            };
             let mut scroller = self.scroller.get();
-            scroller.set_sizes(page_height, view as f32 / scale);
+            scroller.set_sizes(page_height, shown);
             self.scroller.set(scroller);
             self.place_controls();
 
@@ -1030,6 +1057,16 @@ impl SettingsWindow {
         }
     }
 
+    /// Whether the app rows were made again less than a double-click ago
+    /// (see `rebuilt_at`).
+    fn just_rebuilt(&self) -> bool {
+        // SAFETY: a plain call.
+        let double_click = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+        self.rebuilt_at
+            .get()
+            .is_some_and(|at| at.elapsed() < double_click)
+    }
+
     fn is_number_box(&self, control: HWND) -> bool {
         self.controls
             .get()
@@ -1046,7 +1083,7 @@ impl SettingsWindow {
         };
         let apps = self.apps.borrow().len();
         // Whatever Tab moves to is scrolled into view.
-        if event == BN_SETFOCUS || event == EN_SETFOCUS {
+        if (event == BN_SETFOCUS || event == EN_SETFOCUS) && !self.rebuilding.get() {
             self.show_control(control);
         }
         if id == ID_ESCAPE {
@@ -1082,7 +1119,9 @@ impl SettingsWindow {
                 self.show_state();
             }
         } else if let Some(index) = in_range(ID_APP_REMOVE, apps).filter(|_| clicked) {
-            self.remove_app(index);
+            if !self.just_rebuilt() {
+                self.remove_app(index);
+            }
         } else if id == ID_CHASE && clicked {
             self.choose_chase();
         } else if id == ID_ADD && clicked {

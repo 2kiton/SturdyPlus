@@ -38,7 +38,7 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
     GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    KillTimer, PostMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_EX_TOOLWINDOW,
+    KillTimer, PostMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -196,11 +196,15 @@ pub fn programs_with_windows() -> Vec<PathBuf> {
         let path = app_of(window_pid(window))
             .and_then(|app| Process::open(app.pid, PROCESS_QUERY_LIMITED_INFORMATION))
             .and_then(|process| process.path());
-        // File names aren't case-sensitive on Windows.
+        // Apps are known by their program's file name alone, so two copies
+        // of one program in different folders count once. File names
+        // aren't case-sensitive on Windows.
+        let same_name = |a: &PathBuf, b: &PathBuf| match (a.file_name(), b.file_name()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
         if let Some(path) = path
-            && !found
-                .iter()
-                .any(|known| known.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            && !found.iter().any(|known| same_name(known, &path))
         {
             found.push(path);
         }
@@ -427,19 +431,24 @@ fn is_real_window(window: HWND) -> bool {
         && frame.bottom - frame.top >= screen.pixels(SMALLEST_WINDOW.1)
 }
 
-/// Whether a window gets a button in the taskbar, the way Windows decides:
-/// shown, not a floating tool palette, not belonging to another window (as
-/// dialog boxes do), and with a title. Minimised ones count.
+/// Whether a window is one of an app's main windows, with a button in the
+/// taskbar. Windows gives one to a shown window unless it is a floating
+/// tool palette or belongs to another window (as dialog boxes do), and to
+/// any shown window that asks for one (`WS_EX_APPWINDOW`), as some apps'
+/// main windows belong to a hidden one. Untitled windows are left out too,
+/// as there'd be nothing to tell them apart by. Minimised ones count.
 fn is_taskbar_window(window: HWND) -> bool {
     // SAFETY: plain calls. `GetWindow` fails if there is no owner.
-    let (shown, owned, titled) = unsafe {
+    let (shown, owned, titled, asks) = unsafe {
         (
             IsWindowVisible(window).as_bool(),
             GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
             GetWindowTextLengthW(window) > 0,
+            GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0 != 0,
         )
     };
-    shown && !owned && titled && !is_tool_window(window) && !is_cloaked(window)
+    let gets_button = asks || (!owned && !is_tool_window(window));
+    shown && titled && gets_button && !is_cloaked(window)
 }
 
 fn is_tool_window(window: HWND) -> bool {
