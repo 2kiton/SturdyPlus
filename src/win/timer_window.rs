@@ -40,6 +40,7 @@ use crate::logic::labels;
 use crate::logic::timer::{Phase, PomodoroTimer, format_countdown};
 use crate::win::accessibility::{self, Role};
 use crate::win::app::{self, Command};
+use crate::win::app_icon;
 use crate::win::controls::{
     ButtonLook, FOCUS_ROOM, SS_OWNERDRAW, child, draw_button, place_at, press_reliably, redraw,
     set_text,
@@ -232,10 +233,13 @@ impl TimerWindow {
         // and forgets it when the window is destroyed.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let (icon, small_icon) = app_icon::icons(instance);
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
+                hIcon: icon,
+                hIconSm: small_icon,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: CLASS_NAME,
                 ..Default::default()

@@ -73,6 +73,12 @@ features = [
     "Win32_UI_WindowsAndMessaging",   # Windows, menus and messages.
 ]
 
+# Used by build.rs, only when building on Windows: builds the icon, name and
+# version into the .exe file. Its "toml" part, for reading extra details
+# from this file, isn't needed.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 # Settings for `cargo build --release`, the version people actually run.
 # They make the build slower, but the app smaller and leaner.
 [profile.release]

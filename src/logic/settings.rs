@@ -132,7 +132,10 @@ const PROTECTED_APPS: &[&str] = &[
     "shellhost.exe",     // Quick Settings and notifications.
     "ctfmon.exe",        // Typing in other languages.
     "textinputhost.exe", // The touch keyboard and emoji panel.
+    // Sturdy+ itself: the name it is built with, and the one in the
+    // download.
     "sturdy-plus.exe",
+    "sturdy+.exe",
 ];
 
 /// Windows programs that only draw another program's windows, and the
@@ -484,6 +487,16 @@ mod tests {
             });
             assert!(is_protected(bundle_id));
             assert!(!settings.is_hostile(bundle_id));
+        }
+    }
+
+    /// Another copy of Sturdy+ is never chased, whether it has the name it
+    /// is built with or the one in the download (see the release workflow).
+    #[cfg(windows)]
+    #[test]
+    fn sturdy_plus_is_protected_by_either_name() {
+        for program in ["sturdy-plus.exe", "Sturdy+.exe", "STURDY+.EXE"] {
+            assert!(is_protected(program), "{program}");
         }
     }
 

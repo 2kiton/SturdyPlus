@@ -57,7 +57,7 @@ use crate::win::page::{self, CARD_INSET, Card, NOTE_FONT, PAGE_PADDING, TITLE_FO
 use crate::win::settings_page::SMALL_BUTTON_FONT;
 use crate::win::theme::{self, Colour};
 use crate::win::tooltip::Tooltip;
-use crate::win::{app, clock};
+use crate::win::{app, app_icon, clock};
 
 /// The name Windows knows this kind of window by.
 const CLASS_NAME: PCWSTR = w!("SturdyPlusStats");
@@ -236,10 +236,13 @@ impl StatsWindow {
         // and forgets it when the window is destroyed.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let (icon, small_icon) = app_icon::icons(instance);
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
+                hIcon: icon,
+                hIconSm: small_icon,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: CLASS_NAME,
                 ..Default::default()
