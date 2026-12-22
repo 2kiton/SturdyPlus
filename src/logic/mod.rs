@@ -13,6 +13,7 @@ pub mod lines;
 pub mod palette;
 pub mod pet;
 pub mod settings;
+pub mod settings_form;
 pub mod stats;
 pub mod storage;
 pub mod sweat;

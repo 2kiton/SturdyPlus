@@ -263,6 +263,9 @@ impl Pet {
     /// the user changes it, or the pet ends up on a display with another
     /// one, its position must be given again in the new display's points.
     /// Whatever it was doing carries on from there.
+    // macOS measures in points that don't change with the display, so only
+    // Windows needs this.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn relocate(&mut self, position: Point, area: Area) {
         self.area = area;
         self.position = area.keep_inside(position);

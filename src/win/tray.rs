@@ -57,6 +57,7 @@ const MENU_RESET: usize = 3;
 const MENU_SHOW: usize = 4;
 const MENU_QUIT: usize = 5;
 const MENU_PET: usize = 6;
+const MENU_SETTINGS: usize = 7;
 
 /// Everything the icon and its menu show.
 #[derive(Clone, PartialEq)]
@@ -343,6 +344,7 @@ impl Tray {
             };
             item(pet_flags, MENU_PET, labels::pet_button_text(shown.pet_visible));
             item(MF_STRING, MENU_SHOW, "Show Timer");
+            item(MF_STRING, MENU_SETTINGS, "Settings…");
             item(MF_STRING, MENU_QUIT, "Quit Sturdy+");
 
             // Line the menu up the way the user's Windows prefers (it
@@ -375,6 +377,7 @@ impl Tray {
             MENU_RESET => Command::Reset,
             MENU_SHOW => Command::ShowTimer,
             MENU_PET => Command::TogglePet,
+            MENU_SETTINGS => Command::ShowSettings,
             MENU_QUIT => Command::Quit,
             _ => return,
         };

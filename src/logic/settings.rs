@@ -286,7 +286,8 @@ impl Settings {
         }
     }
 
-    fn load(path: &Path) -> io::Result<Self> {
+    /// Reads the settings from the file, or says why it can't.
+    pub fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
         // `?` turns a JSON mistake into the same error type as a file problem.
         Ok(serde_json::from_str(&text)?)

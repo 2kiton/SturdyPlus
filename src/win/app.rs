@@ -8,7 +8,8 @@
 //!
 //! The pet lives in `pet_controller.rs`. This file tells it what the timer
 //! is doing, whether it should be out, and when to chase the app in front
-//! (`update_hunt`).
+//! (`update_hunt`). It also saves changes from the Settings window and puts
+//! them into effect (`apply_settings`).
 //!
 //! Time spent focusing goes from the timer to the focus log, which is saved
 //! about once a minute and whenever focusing stops (`record_focus`).
@@ -23,8 +24,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, IsDialogMessageW, KillTimer, MSG, PostQuitMessage, SetTimer,
-    TranslateMessage,
+    DispatchMessageW, GA_ROOT, GetAncestor, GetMessageW, IsDialogMessageW, KillTimer, MSG,
+    PostQuitMessage, SetTimer, TranslateMessage,
 };
 
 use crate::logic::focus_log::FocusLog;
@@ -33,6 +34,7 @@ use crate::logic::settings::{ChaseApps, Settings};
 use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
 use crate::win::draw::Painter;
 use crate::win::pet_controller::PetController;
+use crate::win::settings_window::SettingsWindow;
 use crate::win::timer_window::{self, TimerWindow, View};
 use crate::win::tray::{Shown, Tray};
 use crate::win::{app_watch, clock, files, sound};
@@ -54,6 +56,7 @@ pub enum Command {
     /// Lets the pet out or puts it away, until the app is restarted.
     TogglePet,
     ShowTimer,
+    ShowSettings,
     Quit,
 }
 
@@ -62,7 +65,8 @@ pub enum Command {
 /// Windows calls back into the app from many places, so values that change
 /// are wrapped in a `RefCell`, which allows changing them safely.
 struct App {
-    settings: Settings,
+    /// Changed by the Settings window.
+    settings: RefCell<Settings>,
     timer: RefCell<PomodoroTimer>,
     /// How much the user focused each day.
     focus_log: RefCell<FocusLog>,
@@ -71,6 +75,9 @@ struct App {
     window: Rc<TimerWindow>,
     tray: Rc<Tray>,
     pet: Rc<PetController>,
+    /// Made the first time it is opened.
+    settings_window: OnceCell<Rc<SettingsWindow>>,
+    painter: Rc<Painter>,
     /// Whether the user wants the pet out before a focus session starts.
     /// During sessions and breaks it is out regardless.
     pet_wanted: Cell<bool>,
@@ -96,6 +103,11 @@ fn with_app(action: impl FnOnce(&App)) {
 /// Does what the user asked. Called by the window and the tray icon.
 pub fn handle(command: Command) {
     with_app(|app| app.handle(command));
+}
+
+/// Saves new settings from the Settings window and puts them into effect.
+pub fn apply_settings(new: &Settings) {
+    with_app(|app| app.apply_settings(new));
 }
 
 /// Starts the app and keeps it running until the user quits.
@@ -125,15 +137,16 @@ pub fn run() {
     let app = App {
         timer: RefCell::new(PomodoroTimer::new(timer_config(&settings))),
         pet_wanted: Cell::new(settings.show_pet),
-        settings,
+        settings: RefCell::new(settings),
         focus_log: RefCell::new(FocusLog::default()),
         next_focus_save: Cell::new(Duration::ZERO),
         window: TimerWindow::new(Rc::clone(&painter)),
         tray: Tray::new(Rc::clone(&painter)),
-        pet: PetController::new(painter),
+        pet: PetController::new(Rc::clone(&painter)),
+        settings_window: OnceCell::new(),
+        painter,
         ticker: Cell::new(None),
     };
-    let window = app.window.hwnd();
     APP.with(|cell| {
         let _ = cell.set(app);
     });
@@ -142,7 +155,7 @@ pub fn run() {
         app.refresh(clock::now());
         app.window.show();
     });
-    message_loop(window);
+    message_loop();
 }
 
 /// The user switched to another app, which might be a distracting one.
@@ -151,20 +164,36 @@ fn front_app_changed() {
 }
 
 /// Hands each message from Windows to the window it's for, until `Quit`.
-fn message_loop(window: HWND) {
+fn message_loop() {
     let mut message = MSG::default();
     // SAFETY: `message` is a valid place for Windows to write each message.
     // `GetMessageW` returns 0 when it's time to quit, and -1 on an error.
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            // This lets Tab move between the buttons and Enter press them,
-            // as in a dialog box.
-            if !IsDialogMessageW(window, &message).as_bool() {
+            // In the timer and Settings windows, this lets Tab move between
+            // the controls and Enter press them, as in a dialog box.
+            let window = GetAncestor(message.hwnd, GA_ROOT);
+            let handled = is_dialog(window) && IsDialogMessageW(window, &message).as_bool();
+            if !handled {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
     }
+}
+
+/// Whether `window` is one of the app's windows with controls in it, as
+/// opposed to the tray icon's or the pet's.
+fn is_dialog(window: HWND) -> bool {
+    let mut found = false;
+    with_app(|app| {
+        found = window == app.window.hwnd()
+            || app
+                .settings_window
+                .get()
+                .is_some_and(|settings| settings.hwnd() == window);
+    });
+    found && !window.is_invalid()
 }
 
 impl App {
@@ -199,6 +228,14 @@ impl App {
                 self.window.show();
                 return;
             }
+            Command::ShowSettings => {
+                let window = self.settings_window.get_or_init(|| {
+                    let settings = self.settings.borrow().clone();
+                    SettingsWindow::new(Rc::clone(&self.painter), settings)
+                });
+                window.show();
+                return;
+            }
             Command::Quit => {
                 self.quit(now);
                 return;
@@ -224,7 +261,7 @@ impl App {
     fn end_phase_if_due(&self, now: Duration) -> bool {
         let ended = self.timer.borrow_mut().tick(now);
         if let Some(ended) = ended {
-            if self.settings.sound {
+            if self.settings.borrow().sound {
                 sound::play_phase_end(ended);
             }
             self.pet.announce(ended);
@@ -303,16 +340,47 @@ impl App {
     /// Sends the pet after the app in front if it is on the hostile list
     /// and chasing is allowed right now. Otherwise calls any chase off.
     fn update_hunt(&self) {
-        let allowed = match self.settings.chase_apps {
+        let settings = self.settings.borrow();
+        let allowed = match settings.chase_apps {
             ChaseApps::Always => true,
             ChaseApps::DuringFocus => {
                 let timer = self.timer.borrow();
                 timer.phase() == Phase::Focus && timer.is_running()
             }
         };
-        let prey = app_watch::front_app()
-            .filter(|app| allowed && self.settings.is_hostile(&app.program));
+        let prey =
+            app_watch::front_app().filter(|app| allowed && settings.is_hostile(&app.program));
+        // Let go before the pet acts, as that calls into Windows.
+        drop(settings);
         self.pet.hunt(prey);
+    }
+
+    /// Saves new settings from the Settings window and puts them into effect.
+    fn apply_settings(&self, new: &Settings) {
+        let mut new = new.clone();
+        if let Some(path) = files::settings_path() {
+            // The Settings window doesn't list the apps yet, so the file is
+            // still where they are changed, perhaps while the app runs. Keep
+            // the file's list rather than writing over it, and use it.
+            if let Ok(file) = Settings::load(&path) {
+                new.hostile_apps = file.hostile_apps;
+            }
+            if let Err(error) = new.save(&path) {
+                eprintln!("Could not save settings to {path:?}: {error}");
+            }
+        }
+        let new = &new;
+        let old = self.settings.replace(new.clone());
+        // A phase already under way keeps its length; see `set_config`.
+        self.timer.borrow_mut().set_config(timer_config(new));
+        // The switch takes over from any choice made with the pet button.
+        if new.show_pet != old.show_pet {
+            self.pet_wanted.set(new.show_pet);
+        }
+        // Lets the pet out or puts it away if that changed, updates the
+        // progress shown, and checks again whether it should chase the app
+        // in front.
+        self.refresh(clock::now());
     }
 
     fn stop_ticker(&self) {
@@ -344,7 +412,7 @@ fn mood(timer: &PomodoroTimer) -> Mood {
 }
 
 /// Reads the user's settings from their file, creating it the first time.
-/// Until Windows has a Settings window, the file is how to change them.
+/// Until the Settings window lists the apps, the file is how to change them.
 fn load_settings() -> Settings {
     match files::settings_path() {
         Some(path) => Settings::load_or_create(&path),

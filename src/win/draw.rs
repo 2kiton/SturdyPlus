@@ -1,12 +1,13 @@
 //! Drawing on Windows: smooth shapes with Direct2D, and text with DirectWrite
 //! in the fonts built into the app.
 //!
-//! The timer window, the tray icon and the pet draw through a `Painter`. Each drawing
+//! The windows, the tray icon and the pet draw through a `Painter`. Each drawing
 //! starts with `begin`, which gives a `Canvas` to draw on, measured in DIPs
 //! ("device-independent pixels", 1/96 of an inch: Windows' equivalent of a
 //! macOS point). Direct2D scales them up on high-resolution screens.
 
 use std::cell::RefCell;
+use std::sync::Once;
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::RECT;
@@ -24,21 +25,25 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection,
+    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection,
     IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::{
+    AddFontMemResourceEx, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
+    HDC, HFONT, OUT_DEFAULT_PRECIS,
+};
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::core::{Interface, PCWSTR, Result, w};
 
 /// Incline's fonts, built into the app so nothing needs installing. Their
-/// licences (SIL Open Font License) are in assets/fonts. Bricolage
-/// Grotesque, for headings, joins them when a window needs it.
+/// licences (SIL Open Font License) are in assets/fonts.
 static TEXT_FONT: &[u8] = include_bytes!("../../assets/fonts/Inter.ttf");
 static MONO_FONT: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono.ttf");
+static DISPLAY_FONT: &[u8] = include_bytes!("../../assets/fonts/BricolageGrotesque.ttf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Typeface {
@@ -46,6 +51,8 @@ pub enum Typeface {
     Text,
     /// JetBrains Mono: every character equally wide, for the countdown.
     Mono,
+    /// Bricolage Grotesque: chunky, for a page's big heading.
+    Display,
 }
 
 impl Typeface {
@@ -53,11 +60,13 @@ impl Typeface {
         match self {
             Self::Text => w!("Inter"),
             Self::Mono => w!("JetBrains Mono"),
+            Self::Display => w!("Bricolage Grotesque"),
         }
     }
 }
 
 /// Font weights, as numbers like in CSS: 400 is regular, 700 is bold.
+pub const REGULAR: u16 = 400;
 pub const MEDIUM: u16 = 500;
 pub const SEMIBOLD: u16 = 600;
 pub const BOLD: u16 = 700;
@@ -237,6 +246,40 @@ impl Painter {
         }
     }
 
+    /// How tall `words` are in `font` when they wrap onto more lines to fit
+    /// `width`.
+    pub fn measure_wrapped(&self, words: &str, font: Font, width: f32) -> f32 {
+        let Some(layout) = self.wrapped_layout(words, font, width, 10_000.0) else {
+            return 0.0;
+        };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `metrics` is a valid place to write the answer.
+        match unsafe { layout.GetMetrics(&mut metrics) } {
+            Ok(()) => metrics.height,
+            Err(_) => 0.0,
+        }
+    }
+
+    /// Lays out `words` to wrap onto as many lines as `width` needs,
+    /// starting at the top left of the box.
+    fn wrapped_layout(
+        &self,
+        words: &str,
+        font: Font,
+        width: f32,
+        height: f32,
+    ) -> Option<IDWriteTextLayout> {
+        let layout = self.layout(words, font, width, height, Align::Left)?;
+        // SAFETY: plain calls on a valid layout.
+        unsafe {
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+            layout
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                .ok()?;
+        }
+        Some(layout)
+    }
+
     /// Lays out `words` in a box, ready to draw.
     fn layout(
         &self,
@@ -305,6 +348,48 @@ impl Painter {
     }
 }
 
+/// Inter, `pixels` tall, for Windows' own text boxes, which draw with the
+/// older GDI system and can't use the fonts above. The first call makes
+/// Inter known to GDI, for this app only. Delete the font when done with it.
+pub fn text_box_font(pixels: i32) -> HFONT {
+    static LOADED: Once = Once::new();
+    LOADED.call_once(|| {
+        let mut count = 0;
+        // SAFETY: the font data is `static`, so it outlives every use. The
+        // handle that comes back is kept by Windows until the app quits.
+        unsafe {
+            AddFontMemResourceEx(
+                TEXT_FONT.as_ptr().cast(),
+                TEXT_FONT.len() as u32,
+                None,
+                // Windows writes the number of fonts here, though the
+                // library describes it as read-only.
+                (&raw mut count).cast_const(),
+            );
+        }
+    });
+    // SAFETY: a plain call. A negative height means the letters themselves,
+    // not counting the space above them, are this many pixels tall.
+    unsafe {
+        CreateFontW(
+            -pixels,
+            0,
+            0,
+            0,
+            i32::from(MEDIUM),
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Inter"),
+        )
+    }
+}
+
 /// Loads the built-in fonts from inside the app into a "collection" that
 /// only this app can see.
 fn load_fonts(dwrite: &IDWriteFactory5) -> Result<IDWriteFontCollection> {
@@ -313,7 +398,7 @@ fn load_fonts(dwrite: &IDWriteFactory5) -> Result<IDWriteFontCollection> {
         let loader = dwrite.CreateInMemoryFontFileLoader()?;
         dwrite.RegisterFontFileLoader(&loader)?;
         let builder = dwrite.CreateFontSetBuilder()?;
-        for bytes in [TEXT_FONT, MONO_FONT] {
+        for bytes in [TEXT_FONT, MONO_FONT, DISPLAY_FONT] {
             let file = loader.CreateInMemoryFontFileReference(
                 dwrite,
                 bytes.as_ptr().cast(),
@@ -454,6 +539,39 @@ impl Canvas<'_> {
             self.target
                 .DrawEllipse(&circle(x, y, radius), self.paint(colour), width, None)
         };
+    }
+
+    /// A straight line from `from` to `to`, with round ends.
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), colour: D2D1_COLOR_F, width: f32) {
+        let point = |(x, y)| Vector2 { x, y };
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target
+                .DrawLine(point(from), point(to), self.paint(colour), width, None)
+        };
+    }
+
+    /// Writes text that wraps onto more lines to fit `area`'s width,
+    /// starting at its top left.
+    pub fn paragraph(&self, words: &str, font: Font, colour: D2D1_COLOR_F, area: D2D_RECT_F) {
+        let width = area.right - area.left;
+        let height = area.bottom - area.top;
+        let Some(layout) = self.painter.wrapped_layout(words, font, width, height) else {
+            return;
+        };
+        let origin = Vector2 {
+            x: area.left,
+            y: area.top,
+        };
+        // SAFETY: drawing is under way.
+        unsafe {
+            self.target.DrawTextLayout(
+                origin,
+                &layout,
+                self.paint(colour),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
     }
 
     /// Writes one line of text in a box, centred up and down.

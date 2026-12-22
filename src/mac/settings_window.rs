@@ -7,7 +7,8 @@
 //! file and puts it into effect.
 //!
 //! Adding apps uses `app_picker.rs`. The pet's picture is checked and copied
-//! by `pet_image.rs`, and previewed in a `picture_well.rs` box.
+//! by `pet_image.rs`, and previewed in a `picture_well.rs` box. The wording
+//! and limits are shared with Windows, in `logic/settings_form.rs`.
 
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
@@ -24,8 +25,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSEdgeInsets, NSObject, NSPoint, NSSize, NSString, ns_string};
 
 use crate::logic::pet::Facing;
-use crate::logic::settings::{
-    AddAppError, ChaseApps, MAX_MINUTES, MAX_SESSIONS, Settings, is_protected,
+use crate::logic::settings::{AddAppError, ChaseApps, Settings, is_protected};
+use crate::logic::settings_form::{
+    self as form, CHASE_CHOICES, FACE_CHOICES, NUMBERS, RowText, number_mut, position_of,
 };
 use crate::mac::app_picker::{self, Candidate};
 use crate::mac::cards::{CARD_INSET, Card, FlippedView};
@@ -49,45 +51,6 @@ const SECTION_SPACING: f64 = 22.0;
 /// The window is never taller than the screen less this much. If the page
 /// doesn't fit, it scrolls.
 const SCREEN_MARGIN: f64 = 80.0;
-
-/// The number boxes, top to bottom: their label, the word after the box,
-/// and the biggest value allowed. Each one's position in this list is its
-/// "tag", which tells the shared click handler which one was changed.
-const NUMBERS: [(&str, &str, u32); 4] = [
-    ("Focus", "minutes", MAX_MINUTES),
-    ("Short break", "minutes", MAX_MINUTES),
-    ("Long break", "minutes", MAX_MINUTES),
-    ("Long break after", "focus sessions", MAX_SESSIONS),
-];
-
-/// The setting behind each entry of `NUMBERS`.
-fn number_setting(settings: &mut Settings, tag: usize) -> &mut u32 {
-    match tag {
-        0 => &mut settings.focus_minutes,
-        1 => &mut settings.short_break_minutes,
-        2 => &mut settings.long_break_minutes,
-        _ => &mut settings.sessions_before_long_break,
-    }
-}
-
-/// The choices in the "Chase apps" menu, in order.
-const CHASE_CHOICES: [(&str, ChaseApps); 2] = [
-    ("During focus sessions", ChaseApps::DuringFocus),
-    ("Whenever the pet is out", ChaseApps::Always),
-];
-
-/// The choices in the "Picture faces" menu, in order.
-const FACE_CHOICES: [(&str, Facing); 2] = [("Left", Facing::Left), ("Right", Facing::Right)];
-
-const PICTURE_HINT: &str = "Drop a PNG, JPEG, WebP or GIF on the box, or choose one. \
-    Pictures with see-through backgrounds look best.";
-
-/// Under the "Settings" heading.
-const SUBTITLE: &str = "Changes are saved as you make them.";
-
-const WARNING: &str = "When the pet reaches one of these apps, it quits it. If the app \
-    hasn't closed 1.5 seconds later, it is force-quit, and unsaved work in it can be \
-    lost. Apps that aren't listed, like web browsers, are left alone.";
 
 pub struct SettingsState {
     settings: RefCell<Settings>,
@@ -134,7 +97,7 @@ define_class!(
         fn number_typed(&self, sender: &NSTextField) {
             let tag = sender.tag() as usize;
             // Half-typed or invalid text is ignored until it is a number.
-            if let Ok(value) = sender.stringValue().to_string().trim().parse::<u32>() {
+            if let Some(value) = form::parse_number(&sender.stringValue().to_string()) {
                 self.set_number(tag, value);
             }
         }
@@ -296,7 +259,9 @@ impl SettingsWindow {
         // --- Timer ---
         let mut numbers = Vec::new();
         let mut timer_rows = Vec::new();
-        for (tag, (name, unit, max)) in NUMBERS.iter().enumerate() {
+        // Each box's position in `NUMBERS` is its "tag", which tells the
+        // shared click handler which one was changed.
+        for (tag, number) in NUMBERS.iter().enumerate() {
             let field = NSTextField::textFieldWithString(ns_string!(""), mtm);
             field.setAlignment(NSTextAlignment::Right);
             field.setFont(Some(&theme::font(Typeface::Text, 13.0, theme::MEDIUM)));
@@ -309,48 +274,38 @@ impl SettingsWindow {
 
             let stepper = NSStepper::new(mtm);
             stepper.setMinValue(1.0);
-            stepper.setMaxValue(f64::from(*max));
+            stepper.setMaxValue(f64::from(number.max));
             stepper.setValueWraps(false);
             connect(&stepper, sel!(stepperClicked:), target);
             stepper.setTag(tag as isize);
 
             // VoiceOver can't tell which row a box is in, so each says
             // what it is for, such as "Focus, minutes".
-            let spoken = NSString::from_str(&format!("{name}, {unit}"));
+            let spoken = NSString::from_str(&number.spoken_name());
             field.setAccessibilityLabel(Some(&spoken));
             stepper.setAccessibilityLabel(Some(&spoken));
 
-            let unit = note(unit, mtm);
+            let unit = note(number.unit, mtm);
             fixed_width(&unit, UNIT_WIDTH);
-            timer_rows.push(row(name, None, &[&field, &stepper, &unit], mtm));
+            timer_rows.push(row(number.name, None, &[&field, &stepper, &unit], mtm));
             numbers.push((field, stepper));
         }
-        let auto_start = toggle("Start the next phase automatically", target, mtm);
-        let sound = toggle("Play a sound when a phase ends", target, mtm);
-        timer_rows.push(row(
-            "Auto-start",
-            Some("Start the next phase as soon as one ends."),
-            &[&auto_start],
-            mtm,
-        ));
-        timer_rows.push(row(
-            "Sound",
-            Some("Play a sound when a phase ends."),
-            &[&sound],
-            mtm,
-        ));
+        let auto_start = toggle(form::AUTO_START_SWITCH, target, mtm);
+        let sound = toggle(form::SOUND_SWITCH, target, mtm);
+        timer_rows.push(row_of(form::AUTO_START, &[&auto_start], mtm));
+        timer_rows.push(row_of(form::SOUND, &[&sound], mtm));
         let timer_card = card(&timer_rows, mtm);
 
         // --- Pet ---
-        let show_pet = toggle("Show the pet while waiting", target, mtm);
+        let show_pet = toggle(form::SHOW_PET.title, target, mtm);
         let chase_apps = popup(
-            "Chase apps",
+            form::CHASE_APPS.title,
             &CHASE_CHOICES.map(|(title, _)| title),
             target,
             mtm,
         );
         let pet_faces = popup(
-            "Picture faces",
+            form::PICTURE_FACES.title,
             &FACE_CHOICES.map(|(title, _)| title),
             target,
             mtm,
@@ -371,25 +326,10 @@ impl SettingsWindow {
             .setActive(true);
 
         let pet_rows = [
-            row(
-                "Show the pet while waiting",
-                Some("The pet will stay VISIBLE during sessions and breaks."),
-                &[&show_pet],
-                mtm,
-            ),
-            row(
-                "Chase apps",
-                Some("When the pet goes after the apps listed below."),
-                &[&chase_apps],
-                mtm,
-            ),
+            row_of(form::SHOW_PET, &[&show_pet], mtm),
+            row_of(form::CHASE_APPS, &[&chase_apps], mtm),
             picture_row(&picture_well, target, mtm),
-            row(
-                "Picture faces",
-                Some("Which way the pet looks in your picture."),
-                &[&pet_faces],
-                mtm,
-            ),
+            row_of(form::PICTURE_FACES, &[&pet_faces], mtm),
         ];
         let pet_card = card(&pet_rows, mtm);
 
@@ -407,18 +347,18 @@ impl SettingsWindow {
             )
         };
         add_button.make_small();
-        let warning = note(WARNING, mtm);
+        let warning = note(form::APPS_WARNING, mtm);
         warning.setPreferredMaxLayoutWidth(CARD_WIDTH);
 
         // --- Put it together ---
         let title = page_title("Settings", mtm);
-        let subtitle = label(SUBTITLE, mtm);
+        let subtitle = label(form::SUBTITLE, mtm);
         subtitle.setFont(Some(&theme::font(Typeface::Text, 13.0, theme::REGULAR)));
         subtitle.setTextColor(Some(&Colour::Muted.ns()));
 
-        let timer_heading = section_heading("Timer", mtm);
-        let pet_heading = section_heading("Pet", mtm);
-        let apps_heading = section_heading("Distracting apps", mtm);
+        let timer_heading = section_heading(form::TIMER_HEADING, mtm);
+        let pet_heading = section_heading(form::PET_HEADING, mtm);
+        let apps_heading = section_heading(form::APPS_HEADING, mtm);
         let page = column(
             &[
                 &title,
@@ -492,25 +432,18 @@ impl SettingsWindow {
     /// Makes every control show the current settings.
     fn fill_in(&self) {
         let controls = self.controls();
-        let mut settings = self.ivars().settings.borrow().clone();
+        let settings = self.ivars().settings.borrow().clone();
         for (tag, (field, stepper)) in controls.numbers.iter().enumerate() {
-            // Shown within the limits, as a 0 typed into the file means 1.
-            let value = (*number_setting(&mut settings, tag)).clamp(1, NUMBERS[tag].2);
+            let value = form::shown_number(&settings, tag);
             field.setStringValue(&NSString::from_str(&value.to_string()));
             stepper.setIntegerValue(value as isize);
         }
         tick(&controls.auto_start, settings.auto_start);
         tick(&controls.sound, settings.sound);
         tick(&controls.show_pet, settings.show_pet);
-        let chase = CHASE_CHOICES
-            .iter()
-            .position(|(_, choice)| *choice == settings.chase_apps)
-            .unwrap_or(0);
+        let chase = position_of(&CHASE_CHOICES, &settings.chase_apps);
         controls.chase_apps.selectItemAtIndex(chase as isize);
-        let faces = FACE_CHOICES
-            .iter()
-            .position(|(_, choice)| *choice == settings.pet_faces)
-            .unwrap_or(0);
+        let faces = position_of(&FACE_CHOICES, &settings.pet_faces);
         controls.pet_faces.selectItemAtIndex(faces as isize);
         controls
             .picture_well
@@ -526,12 +459,7 @@ impl SettingsWindow {
         let settings = self.ivars().settings.borrow();
         let mut rows = Vec::new();
         if settings.hostile_apps.is_empty() {
-            rows.push(row(
-                "No apps yet",
-                Some("The pet leaves everything alone."),
-                &[],
-                mtm,
-            ));
+            rows.push(row_of(form::NO_APPS, &[], mtm));
         }
         for (index, app) in settings.hostile_apps.iter().enumerate() {
             // SAFETY: `toggleApp:` and `removeApp:` are defined above and
@@ -603,14 +531,14 @@ impl SettingsWindow {
 
     /// Sets one of the numbers, kept within its limits.
     fn set_number(&self, tag: usize, value: u32) {
-        let Some((_, _, max)) = NUMBERS.get(tag) else {
+        let Some(number) = NUMBERS.get(tag) else {
             return;
         };
-        let value = value.clamp(1, *max);
+        let value = value.clamp(1, number.max);
         self.controls().numbers[tag]
             .1
             .setIntegerValue(value as isize);
-        self.change(|settings| *number_setting(settings, tag) = value);
+        self.change(|settings| *number_mut(settings, tag) = value);
     }
 
     /// Copies a picture in and makes it the pet, or explains why it can't.
@@ -693,6 +621,11 @@ fn row(
     row.into_super()
 }
 
+/// A row with shared wording: its title, and its note under it.
+fn row_of(text: RowText, controls: &[&NSView], mtm: MainThreadMarker) -> Retained<NSView> {
+    row(text.title, Some(text.note), controls, mtm)
+}
+
 /// The row with the pet's picture: the picture box on the left, and its
 /// title, a hint and the buttons next to it.
 fn picture_row(well: &PictureWell, target: &AnyObject, mtm: MainThreadMarker) -> Retained<NSView> {
@@ -723,7 +656,7 @@ fn picture_row(well: &PictureWell, target: &AnyObject, mtm: MainThreadMarker) ->
     );
     buttons.setSpacing(6.0);
 
-    let words = title_and_note("Picture", Some(PICTURE_HINT), mtm);
+    let words = title_and_note(form::PICTURE.title, Some(form::PICTURE.note), mtm);
     let side = column(&[&words, &buttons], 8.0, mtm);
     let row = NSStackView::stackViewWithViews(&NSArray::from_slice(&[as_view(well), &side]), mtm);
     row.setAlignment(NSLayoutAttribute::CenterY);

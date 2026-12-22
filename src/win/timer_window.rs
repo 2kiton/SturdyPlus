@@ -13,37 +13,37 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW, HBRUSH,
     InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
-};
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BM_CLICK, BS_OWNERDRAW, CallWindowProcW, GWLP_WNDPROC, GetDlgCtrlID,
-    GetParent, WNDPROC, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW,
+    AllowSetForegroundWindow, BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, FindWindowW, GWLP_USERDATA, GetWindowLongPtrW, GetWindowThreadProcessId,
-    HMENU, IDC_ARROW, IDOK, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SendMessageW, UIS_SET, UISF_HIDEFOCUS, WM_UPDATEUISTATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_QUERYENDSESSION, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    IDC_ARROW, IDOK, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, UIS_SET, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_QUERYENDSESSION,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_UPDATEUISTATE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 use crate::logic::labels;
 use crate::logic::timer::{Phase, PomodoroTimer, format_countdown};
 use crate::win::accessibility::{self, Role};
 use crate::win::app::{self, Command};
+use crate::win::controls::{
+    ButtonLook, FOCUS_ROOM, SS_OWNERDRAW, child, draw_button, place_at, press_reliably, redraw,
+    set_text,
+};
 use crate::win::draw::{self, Align, Canvas, Font, Painter, Typeface};
 use crate::win::theme::{self, Colour};
 use crate::win::tooltip::Tooltip;
@@ -67,13 +67,10 @@ const COUNTDOWN_ROW: (f32, f32) = (PILL_ROW.0 + PILL_ROW.1 + 2.0, 80.0);
 const BAR_ROW: (f32, f32) = (COUNTDOWN_ROW.0 + COUNTDOWN_ROW.1 + 14.0, 8.0);
 const PROGRESS_ROW: (f32, f32) = (BAR_ROW.0 + BAR_ROW.1 + 10.0, 16.0);
 const BUTTON_ROW: (f32, f32) = (PROGRESS_ROW.0 + PROGRESS_ROW.1 + 20.0, 36.0);
-/// The small "Hide Pet" button, under the others.
+/// The small "Hide Pet" and "Settings" buttons, under the others.
 const PET_ROW: (f32, f32) = (BUTTON_ROW.0 + BUTTON_ROW.1 + 12.0, 26.0);
 const WINDOW_HEIGHT: f32 = PET_ROW.0 + PET_ROW.1 + PADDING;
 
-/// Each button's control is this much bigger than the pill drawn in it on
-/// every side, to leave room for the ring that shows keyboard focus.
-const FOCUS_ROOM: f32 = 3.0;
 const BUTTON_GAP: f32 = 8.0;
 const BUTTON_PADDING: f32 = 18.0;
 /// Wide enough for "Resume", so the buttons don't shift when the text changes.
@@ -84,8 +81,6 @@ const PET_BUTTON_PADDING: f32 = 12.0;
 /// Shown when hovering over the pet button while it is greyed out.
 const PET_LOCKED_HINT: &str =
     "The pet stays out from the start of a focus session until your break is over.";
-/// How solid a greyed-out button is drawn.
-const DISABLED_ALPHA: f32 = 0.4;
 
 const COUNTDOWN_FONT: Font = Font {
     face: Typeface::Mono,
@@ -132,10 +127,7 @@ const ID_START: u16 = 22;
 const ID_ENTER: u16 = IDOK.0 as u16;
 const ID_SKIP: u16 = 21;
 const ID_PET: u16 = 23;
-
-/// A text control that we draw ourselves. Windows' own name for the style
-/// is in a part of the library we don't otherwise need.
-const SS_OWNERDRAW: u32 = 0x0D;
+const ID_SETTINGS: u16 = 24;
 
 /// The style of the window: a title bar with close and minimise buttons, but
 /// no resizing. `WS_CLIPCHILDREN` stops the background being painted over
@@ -199,6 +191,7 @@ struct Controls {
     start: HWND,
     skip: HWND,
     pet: HWND,
+    settings: HWND,
 }
 
 pub struct TimerWindow {
@@ -289,6 +282,7 @@ impl TimerWindow {
                     button,
                     ID_PET,
                 ),
+                settings: child(hwnd, instance, w!("BUTTON"), "Settings", button, ID_SETTINGS),
             });
         }
         if let Some(controls) = this.controls.get() {
@@ -296,7 +290,13 @@ impl TimerWindow {
                 accessibility::set_role(control, Role::Text);
             }
             accessibility::set_role(controls.bar, Role::ProgressBar);
-            for control in [controls.reset, controls.start, controls.skip, controls.pet] {
+            for control in [
+                controls.reset,
+                controls.start,
+                controls.skip,
+                controls.pet,
+                controls.settings,
+            ] {
                 accessibility::set_role(control, Role::Button);
                 // SAFETY: `control` is one of our own buttons, made above.
                 unsafe { press_reliably(control) };
@@ -482,29 +482,38 @@ impl TimerWindow {
             x += width + BUTTON_GAP;
         }
 
-        // The pet button, centred under them, wide enough for either label.
-        let fit_pet = |visible| {
-            let words = labels::pet_button_text(visible);
+        // The pet and Settings buttons, centred under them. The pet button
+        // is wide enough for either of its labels.
+        let fit_small = |words: &str| {
             self.painter.measure(words, PET_BUTTON_FONT).0 + 2.0 * PET_BUTTON_PADDING
         };
-        let width = fit_pet(true).max(fit_pet(false)).max(PET_BUTTON_WIDTH).ceil();
-        let x = (WINDOW_WIDTH - width) / 2.0;
+        let pet_width = fit_small(labels::pet_button_text(true))
+            .max(fit_small(labels::pet_button_text(false)))
+            .max(PET_BUTTON_WIDTH)
+            .ceil();
+        let settings_width = fit_small("Settings").ceil();
+        let mut x = (WINDOW_WIDTH - pet_width - BUTTON_GAP - settings_width) / 2.0;
         let (top, height) = PET_ROW;
-        let pet = RECT {
-            left: px(x - FOCUS_ROOM),
-            top: px(top - FOCUS_ROOM),
-            right: px(x + width + FOCUS_ROOM),
-            bottom: px(top + height + FOCUS_ROOM),
-        };
-        place_at(
-            controls.pet,
-            pet.left,
-            pet.top,
-            pet.right - pet.left,
-            pet.bottom - pet.top,
-        );
-        if let Some(tooltip) = self.pet_hint.get() {
-            tooltip.set_area(pet);
+        for (control, width) in [(controls.pet, pet_width), (controls.settings, settings_width)] {
+            let area = RECT {
+                left: px(x - FOCUS_ROOM),
+                top: px(top - FOCUS_ROOM),
+                right: px(x + width + FOCUS_ROOM),
+                bottom: px(top + height + FOCUS_ROOM),
+            };
+            place_at(
+                control,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+            );
+            if control == controls.pet
+                && let Some(tooltip) = self.pet_hint.get()
+            {
+                tooltip.set_area(area);
+            }
+            x += width + BUTTON_GAP;
         }
 
         // The window: the contents' size plus the title bar and border.
@@ -547,7 +556,9 @@ impl TimerWindow {
 
     fn all_controls(&self) -> Vec<HWND> {
         self.controls.get().map_or_else(Vec::new, |c| {
-            vec![c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip, c.pet]
+            vec![
+                c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip, c.pet, c.settings,
+            ]
         })
     }
 
@@ -572,6 +583,7 @@ impl TimerWindow {
                     ID_RESET => Command::Reset,
                     ID_SKIP => Command::Skip,
                     ID_PET => Command::TogglePet,
+                    ID_SETTINGS => Command::ShowSettings,
                     _ => return Some(LRESULT(0)),
                 };
                 app::handle(command);
@@ -668,6 +680,7 @@ impl TimerWindow {
             (controls.start, ID_START),
             (controls.skip, ID_SKIP),
             (controls.pet, ID_PET),
+            (controls.settings, ID_SETTINGS),
         ]
         .into_iter()
         .find(|(control, _)| *control == focus)
@@ -684,13 +697,7 @@ impl TimerWindow {
         };
         canvas.clear(theme::d2d(Colour::Canvas, dark, 1.0));
         if let Some(view) = self.view.borrow().as_ref() {
-            let state = |flag: ODS_FLAGS| item.itemState.0 & flag.0 != 0;
-            let look = ButtonLook {
-                pressed: state(ODS_SELECTED),
-                focused: state(ODS_FOCUS) && !state(ODS_NOFOCUSRECT),
-                enabled: !state(ODS_DISABLED),
-                dark,
-            };
+            let look = ButtonLook::of(item, dark);
             match item.CtlID as u16 {
                 ID_PILL => self.draw_pill(&canvas, view, dark),
                 ID_COUNTDOWN => canvas.text(
@@ -718,6 +725,7 @@ impl TimerWindow {
                     let words = labels::pet_button_text(view.pet_visible);
                     draw_button(&canvas, words, PET_BUTTON_FONT, None, look);
                 }
+                ID_SETTINGS => draw_button(&canvas, "Settings", PET_BUTTON_FONT, None, look),
                 _ => {}
             }
         }
@@ -778,177 +786,6 @@ fn draw_bar(canvas: &Canvas, view: &View, dark: bool) {
             draw::rect(0.0, 0.0, done, height),
             theme::d2d(theme::phase_colour(view.phase), dark, 1.0),
         );
-    }
-}
-
-/// The state a button is drawn in.
-#[derive(Clone, Copy, Debug)]
-struct ButtonLook {
-    pressed: bool,
-    /// Whether to show the keyboard focus ring.
-    focused: bool,
-    /// False while greyed out.
-    enabled: bool,
-    dark: bool,
-}
-
-/// A pill-shaped button. `fill` is its colour, or `None` for an outline.
-fn draw_button(canvas: &Canvas, words: &str, font: Font, fill: Option<Colour>, look: ButtonLook) {
-    let ButtonLook {
-        pressed,
-        focused,
-        enabled,
-        dark,
-    } = look;
-    // A greyed-out button is drawn faintly, as on the Mac.
-    let alpha = if enabled { 1.0 } else { DISABLED_ALPHA };
-    let shape = draw::inset(
-        draw::rect(0.0, 0.0, canvas.width, canvas.height),
-        FOCUS_ROOM,
-    );
-    let words_colour = match fill {
-        Some(fill) => {
-            canvas.pill(shape, theme::d2d(fill, dark, alpha));
-            // A filled button darkens a little while pressed.
-            if pressed {
-                let shade = D2D1_COLOR_F {
-                    a: 0.18,
-                    ..Default::default()
-                };
-                canvas.pill(shape, shade);
-            }
-            Colour::Canvas
-        }
-        None => {
-            if pressed {
-                canvas.pill(shape, theme::d2d(Colour::Surface2, dark, 1.0));
-            }
-            // Moved in by half a DIP so the outline isn't cut off.
-            canvas.pill_outline(
-                draw::inset(shape, 0.5),
-                theme::d2d(Colour::Line, dark, alpha),
-                1.0,
-            );
-            Colour::Muted
-        }
-    };
-    canvas.text(
-        words,
-        font,
-        theme::d2d(words_colour, dark, alpha),
-        shape,
-        Align::Centre,
-    );
-    // The ring that shows which button Tab has reached. Windows only asks
-    // for it once the keyboard has been used.
-    if focused {
-        canvas.pill_outline(
-            draw::inset(draw::rect(0.0, 0.0, canvas.width, canvas.height), 1.0),
-            theme::d2d(Colour::Ink, dark, 1.0),
-            2.0,
-        );
-    }
-}
-
-// ----- Small helpers -----
-
-/// Makes a control inside the window.
-///
-/// # Safety
-/// `parent` and `instance` must be valid.
-unsafe fn child(
-    parent: HWND,
-    instance: HINSTANCE,
-    class: PCWSTR,
-    text: &str,
-    style: WINDOW_STYLE,
-    id: u16,
-) -> HWND {
-    // SAFETY: the caller promises the window and instance are valid. A
-    // control's "menu" is really its number.
-    unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            &HSTRING::from(text),
-            WS_CHILD | WS_VISIBLE | style,
-            0,
-            0,
-            0,
-            0,
-            Some(parent),
-            Some(HMENU(usize::from(id) as *mut _)),
-            Some(instance),
-            None,
-        )
-        .expect("Windows could not make a control")
-    }
-}
-
-fn place_at(control: HWND, x: i32, y: i32, width: i32, height: i32) {
-    // SAFETY: a plain call on one of our own controls.
-    let _ = unsafe {
-        SetWindowPos(
-            control,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-    };
-}
-
-/// Changes a control's text, which screen readers read out.
-fn set_text(control: HWND, text: &str) {
-    // SAFETY: a plain call on one of our own controls.
-    let _ = unsafe { SetWindowTextW(control, &HSTRING::from(text)) };
-}
-
-/// Asks Windows to draw a control again soon.
-fn redraw(control: HWND) {
-    // SAFETY: a plain call on one of our own controls.
-    let _ = unsafe { InvalidateRect(Some(control), None, false) };
-}
-
-/// Makes a button click straight away when a screen reader presses it.
-///
-/// Screen readers press buttons with a `BM_CLICK` message, which Windows
-/// turns into a pretend mouse click. That can be ignored if our window
-/// isn't the active one. Here the button handles `BM_CLICK` itself, by
-/// telling the window it was clicked, just as a real click does.
-///
-/// It works by putting `button_proc` in front of the button's own message
-/// handler ("subclassing"), and keeping the original for everything else.
-///
-/// # Safety
-/// `button` must be one of our own buttons, and this called once for it.
-unsafe fn press_reliably(button: HWND) {
-    // SAFETY: the caller promises it is our button. Its spare slot,
-    // GWLP_USERDATA, holds the original handler.
-    unsafe {
-        let original = SetWindowLongPtrW(button, GWLP_WNDPROC, button_proc as *const () as isize);
-        SetWindowLongPtrW(button, GWLP_USERDATA, original);
-    }
-}
-
-extern "system" fn button_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: `press_reliably` stored the original handler, which is a valid
-    // window procedure, before this could be called.
-    unsafe {
-        if message == BM_CLICK {
-            if IsWindowEnabled(hwnd).as_bool()
-                && let Ok(parent) = GetParent(hwnd)
-            {
-                // "Clicked" is 0, so the high half of `wparam` stays empty.
-                let id = GetDlgCtrlID(hwnd) as usize & 0xffff;
-                SendMessageW(parent, WM_COMMAND, Some(WPARAM(id)), Some(LPARAM(hwnd.0 as isize)));
-            }
-            return LRESULT(0);
-        }
-        let original: WNDPROC = std::mem::transmute(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        CallWindowProcW(original, hwnd, message, wparam, lparam)
     }
 }
 
