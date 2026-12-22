@@ -43,7 +43,7 @@ pub(super) const WORKING: &[&str] = &[
     "Si me quieres solo di la neta. Que se entere todito el planeta.",
     "Wanna hop on? Nah don't even think about it",
     "Don't even blink, shi might turn into a nap",
-    "Ain't nobody dming u anyways, maybe.",
+    "Whateever, whatever.",
 ];
 
 const RESTING: &[&str] = &[
