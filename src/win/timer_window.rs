@@ -20,10 +20,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BM_CLICK, BS_OWNERDRAW, CallWindowProcW, GWLP_WNDPROC, GetDlgCtrlID,
     GetParent, WNDPROC, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW,
@@ -44,6 +46,7 @@ use crate::win::accessibility::{self, Role};
 use crate::win::app::{self, Command};
 use crate::win::draw::{self, Align, Canvas, Font, Painter, Typeface};
 use crate::win::theme::{self, Colour};
+use crate::win::tooltip::Tooltip;
 
 /// The name Windows knows this kind of window by. Also used to find a copy
 /// of the app that's already running.
@@ -64,7 +67,9 @@ const COUNTDOWN_ROW: (f32, f32) = (PILL_ROW.0 + PILL_ROW.1 + 2.0, 80.0);
 const BAR_ROW: (f32, f32) = (COUNTDOWN_ROW.0 + COUNTDOWN_ROW.1 + 14.0, 8.0);
 const PROGRESS_ROW: (f32, f32) = (BAR_ROW.0 + BAR_ROW.1 + 10.0, 16.0);
 const BUTTON_ROW: (f32, f32) = (PROGRESS_ROW.0 + PROGRESS_ROW.1 + 20.0, 36.0);
-const WINDOW_HEIGHT: f32 = BUTTON_ROW.0 + BUTTON_ROW.1 + PADDING;
+/// The small "Hide Pet" button, under the others.
+const PET_ROW: (f32, f32) = (BUTTON_ROW.0 + BUTTON_ROW.1 + 12.0, 26.0);
+const WINDOW_HEIGHT: f32 = PET_ROW.0 + PET_ROW.1 + PADDING;
 
 /// Each button's control is this much bigger than the pill drawn in it on
 /// every side, to leave room for the ring that shows keyboard focus.
@@ -73,6 +78,14 @@ const BUTTON_GAP: f32 = 8.0;
 const BUTTON_PADDING: f32 = 18.0;
 /// Wide enough for "Resume", so the buttons don't shift when the text changes.
 const START_BUTTON_WIDTH: f32 = 104.0;
+/// The same, for "Hide Pet" and "Show Pet".
+const PET_BUTTON_WIDTH: f32 = 84.0;
+const PET_BUTTON_PADDING: f32 = 12.0;
+/// Shown when hovering over the pet button while it is greyed out.
+const PET_LOCKED_HINT: &str =
+    "The pet stays out from the start of a focus session until your break is over.";
+/// How solid a greyed-out button is drawn.
+const DISABLED_ALPHA: f32 = 0.4;
 
 const COUNTDOWN_FONT: Font = Font {
     face: Typeface::Mono,
@@ -92,6 +105,10 @@ const BUTTON_FONT: Font = Font {
     size: 13.0,
     weight: draw::SEMIBOLD,
     spacing: 0.0,
+};
+const PET_BUTTON_FONT: Font = Font {
+    size: 12.0,
+    ..BUTTON_FONT
 };
 /// The phase name: small capitals, spread out by 0.14 of their size.
 const TAG_FONT: Font = Font {
@@ -114,6 +131,7 @@ const ID_START: u16 = 22;
 /// What Windows sends when Enter is pressed (its number for "OK").
 const ID_ENTER: u16 = IDOK.0 as u16;
 const ID_SKIP: u16 = 21;
+const ID_PET: u16 = 23;
 
 /// A text control that we draw ourselves. Windows' own name for the style
 /// is in a part of the library we don't otherwise need.
@@ -137,12 +155,15 @@ pub struct View {
     fraction: f64,
     progress: String,
     start_text: &'static str,
+    /// Whether the pet is out, and whether the user may put it away now.
+    pet_visible: bool,
+    pet_can_hide: bool,
 }
 
 impl View {
     /// What the window should show for the timer at `now`. Worked out
     /// separately from `update` for the same reason as `tray::Shown::of`.
-    pub fn of(timer: &PomodoroTimer, now: Duration) -> Self {
+    pub fn of(timer: &PomodoroTimer, pet_visible: bool, now: Duration) -> Self {
         Self {
             phase: timer.phase(),
             running: timer.is_running(),
@@ -150,6 +171,8 @@ impl View {
             fraction: timer.fraction_done(now),
             progress: labels::progress_text(timer),
             start_text: labels::start_button_text(timer),
+            pet_visible,
+            pet_can_hide: timer.pet_can_hide(),
         }
     }
 
@@ -175,11 +198,14 @@ struct Controls {
     reset: HWND,
     start: HWND,
     skip: HWND,
+    pet: HWND,
 }
 
 pub struct TimerWindow {
     hwnd: Cell<HWND>,
     controls: OnceCell<Controls>,
+    /// Says why the pet button is greyed out.
+    pet_hint: OnceCell<Tooltip>,
     painter: Rc<Painter>,
     view: RefCell<Option<View>>,
     /// Whether it's drawn in Dark Mode.
@@ -198,6 +224,7 @@ impl TimerWindow {
         let this = Rc::new(Self {
             hwnd: Cell::new(HWND::default()),
             controls: OnceCell::new(),
+            pet_hint: OnceCell::new(),
             painter,
             view: RefCell::new(None),
             dark: Cell::new(false),
@@ -254,6 +281,14 @@ impl TimerWindow {
                 reset: child(hwnd, instance, w!("BUTTON"), "Reset", button, ID_RESET),
                 start: child(hwnd, instance, w!("BUTTON"), "Start", button, ID_START),
                 skip: child(hwnd, instance, w!("BUTTON"), "Skip", button, ID_SKIP),
+                pet: child(
+                    hwnd,
+                    instance,
+                    w!("BUTTON"),
+                    labels::pet_button_text(true),
+                    button,
+                    ID_PET,
+                ),
             });
         }
         if let Some(controls) = this.controls.get() {
@@ -261,10 +296,13 @@ impl TimerWindow {
                 accessibility::set_role(control, Role::Text);
             }
             accessibility::set_role(controls.bar, Role::ProgressBar);
-            for control in [controls.reset, controls.start, controls.skip] {
+            for control in [controls.reset, controls.start, controls.skip, controls.pet] {
                 accessibility::set_role(control, Role::Button);
                 // SAFETY: `control` is one of our own buttons, made above.
                 unsafe { press_reliably(control) };
+            }
+            if let Some(hint) = Tooltip::new(this.hwnd.get(), PET_LOCKED_HINT) {
+                let _ = this.pet_hint.set(hint);
             }
         }
         // Hide the keyboard focus ring until the keyboard is used, as dialog
@@ -342,6 +380,35 @@ impl TimerWindow {
             set_text(controls.start, new.start_text);
             redraw(controls.start);
         }
+        if changed(|a, b| a.pet_visible == b.pet_visible) {
+            set_text(controls.pet, labels::pet_button_text(new.pet_visible));
+            redraw(controls.pet);
+        }
+        if changed(|a, b| a.pet_can_hide == b.pet_can_hide) {
+            self.set_pet_button_usable(new.pet_can_hide);
+        }
+    }
+
+    /// Greys the pet button out while the pet has to stay out, and says why
+    /// when the mouse rests on it, and to screen readers.
+    fn set_pet_button_usable(&self, usable: bool) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        // SAFETY: plain calls on our own controls.
+        unsafe {
+            // A greyed-out button can't keep the keyboard, so pass it on.
+            if !usable && GetFocus() == controls.pet {
+                let _ = SetFocus(Some(controls.start));
+            }
+            let _ = EnableWindow(controls.pet, usable);
+        }
+        let hint = (!usable).then_some(PET_LOCKED_HINT);
+        accessibility::set_description(controls.pet, hint);
+        if let Some(tooltip) = self.pet_hint.get() {
+            tooltip.set_active(!usable);
+        }
+        redraw(controls.pet);
     }
 
     // ----- Look and size -----
@@ -415,6 +482,31 @@ impl TimerWindow {
             x += width + BUTTON_GAP;
         }
 
+        // The pet button, centred under them, wide enough for either label.
+        let fit_pet = |visible| {
+            let words = labels::pet_button_text(visible);
+            self.painter.measure(words, PET_BUTTON_FONT).0 + 2.0 * PET_BUTTON_PADDING
+        };
+        let width = fit_pet(true).max(fit_pet(false)).max(PET_BUTTON_WIDTH).ceil();
+        let x = (WINDOW_WIDTH - width) / 2.0;
+        let (top, height) = PET_ROW;
+        let pet = RECT {
+            left: px(x - FOCUS_ROOM),
+            top: px(top - FOCUS_ROOM),
+            right: px(x + width + FOCUS_ROOM),
+            bottom: px(top + height + FOCUS_ROOM),
+        };
+        place_at(
+            controls.pet,
+            pet.left,
+            pet.top,
+            pet.right - pet.left,
+            pet.bottom - pet.top,
+        );
+        if let Some(tooltip) = self.pet_hint.get() {
+            tooltip.set_area(pet);
+        }
+
         // The window: the contents' size plus the title bar and border.
         let mut frame = RECT {
             left: 0,
@@ -455,7 +547,7 @@ impl TimerWindow {
 
     fn all_controls(&self) -> Vec<HWND> {
         self.controls.get().map_or_else(Vec::new, |c| {
-            vec![c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip]
+            vec![c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip, c.pet]
         })
     }
 
@@ -479,6 +571,7 @@ impl TimerWindow {
                     ID_START => Command::StartOrPause,
                     ID_RESET => Command::Reset,
                     ID_SKIP => Command::Skip,
+                    ID_PET => Command::TogglePet,
                     _ => return Some(LRESULT(0)),
                 };
                 app::handle(command);
@@ -535,7 +628,11 @@ impl TimerWindow {
             WM_SETFOCUS => {
                 let focus = self.last_focus.get();
                 let start = self.controls.get().map(|c| c.start);
-                let target = if self.all_controls().contains(&focus) {
+                // Not if it was greyed out meanwhile, as the pet button can
+                // be when a session is started from the tray icon.
+                // SAFETY: a plain call.
+                let usable = unsafe { IsWindowEnabled(focus) }.as_bool();
+                let target = if usable && self.all_controls().contains(&focus) {
                     Some(focus)
                 } else {
                     start
@@ -570,6 +667,7 @@ impl TimerWindow {
             (controls.reset, ID_RESET),
             (controls.start, ID_START),
             (controls.skip, ID_SKIP),
+            (controls.pet, ID_PET),
         ]
         .into_iter()
         .find(|(control, _)| *control == focus)
@@ -587,8 +685,12 @@ impl TimerWindow {
         canvas.clear(theme::d2d(Colour::Canvas, dark, 1.0));
         if let Some(view) = self.view.borrow().as_ref() {
             let state = |flag: ODS_FLAGS| item.itemState.0 & flag.0 != 0;
-            let pressed = state(ODS_SELECTED);
-            let focused = state(ODS_FOCUS) && !state(ODS_NOFOCUSRECT);
+            let look = ButtonLook {
+                pressed: state(ODS_SELECTED),
+                focused: state(ODS_FOCUS) && !state(ODS_NOFOCUSRECT),
+                enabled: !state(ODS_DISABLED),
+                dark,
+            };
             match item.CtlID as u16 {
                 ID_PILL => self.draw_pill(&canvas, view, dark),
                 ID_COUNTDOWN => canvas.text(
@@ -607,12 +709,15 @@ impl TimerWindow {
                     Align::Centre,
                 ),
                 ID_START => {
-                    let fill = theme::phase_button_colour(view.phase);
-                    let style = Some(fill);
-                    draw_button(&canvas, view.start_text, style, pressed, focused, dark);
+                    let fill = Some(theme::phase_button_colour(view.phase));
+                    draw_button(&canvas, view.start_text, BUTTON_FONT, fill, look);
                 }
-                ID_RESET => draw_button(&canvas, "Reset", None, pressed, focused, dark),
-                ID_SKIP => draw_button(&canvas, "Skip", None, pressed, focused, dark),
+                ID_RESET => draw_button(&canvas, "Reset", BUTTON_FONT, None, look),
+                ID_SKIP => draw_button(&canvas, "Skip", BUTTON_FONT, None, look),
+                ID_PET => {
+                    let words = labels::pet_button_text(view.pet_visible);
+                    draw_button(&canvas, words, PET_BUTTON_FONT, None, look);
+                }
                 _ => {}
             }
         }
@@ -676,22 +781,34 @@ fn draw_bar(canvas: &Canvas, view: &View, dark: bool) {
     }
 }
 
-/// A pill-shaped button. `fill` is its colour, or `None` for an outline.
-fn draw_button(
-    canvas: &Canvas,
-    words: &str,
-    fill: Option<Colour>,
+/// The state a button is drawn in.
+#[derive(Clone, Copy, Debug)]
+struct ButtonLook {
     pressed: bool,
+    /// Whether to show the keyboard focus ring.
     focused: bool,
+    /// False while greyed out.
+    enabled: bool,
     dark: bool,
-) {
+}
+
+/// A pill-shaped button. `fill` is its colour, or `None` for an outline.
+fn draw_button(canvas: &Canvas, words: &str, font: Font, fill: Option<Colour>, look: ButtonLook) {
+    let ButtonLook {
+        pressed,
+        focused,
+        enabled,
+        dark,
+    } = look;
+    // A greyed-out button is drawn faintly, as on the Mac.
+    let alpha = if enabled { 1.0 } else { DISABLED_ALPHA };
     let shape = draw::inset(
         draw::rect(0.0, 0.0, canvas.width, canvas.height),
         FOCUS_ROOM,
     );
     let words_colour = match fill {
         Some(fill) => {
-            canvas.pill(shape, theme::d2d(fill, dark, 1.0));
+            canvas.pill(shape, theme::d2d(fill, dark, alpha));
             // A filled button darkens a little while pressed.
             if pressed {
                 let shade = D2D1_COLOR_F {
@@ -709,7 +826,7 @@ fn draw_button(
             // Moved in by half a DIP so the outline isn't cut off.
             canvas.pill_outline(
                 draw::inset(shape, 0.5),
-                theme::d2d(Colour::Line, dark, 1.0),
+                theme::d2d(Colour::Line, dark, alpha),
                 1.0,
             );
             Colour::Muted
@@ -717,8 +834,8 @@ fn draw_button(
     };
     canvas.text(
         words,
-        BUTTON_FONT,
-        theme::d2d(words_colour, dark, 1.0),
+        font,
+        theme::d2d(words_colour, dark, alpha),
         shape,
         Align::Centre,
     );

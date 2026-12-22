@@ -3,7 +3,8 @@
 //! and a soft shadow. It rises gently into place as it appears.
 //!
 //! It is a separate window because it changes size with the words, and so that
-//! clicks always pass through it.
+//! clicks always pass through it. Where it goes is worked out in
+//! `logic/bubble.rs`.
 
 use std::cell::{Cell, RefCell};
 
@@ -16,7 +17,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize, NSString};
 
-use crate::logic::pet::{Area, PET_SIZE, Point};
+use crate::logic::bubble::{self, TAIL_HALF_WIDTH, Tail};
+use crate::logic::pet::{Area, Point};
 use crate::mac::overlay;
 use crate::mac::theme::{self, Colour, NsColour, Typeface};
 
@@ -30,11 +32,8 @@ const BORDER_WIDTH: f64 = 2.0;
 /// a narrow one that points at the pet. Each step is this tall.
 const STEP_HEIGHT: f64 = 4.0;
 const TAIL_HEIGHT: f64 = 2.0 * STEP_HEIGHT;
-/// Half the width of the wide step and of the narrow one.
-const TAIL_HALF_WIDTH: f64 = 8.0;
+/// Half the width of the narrow step. (The wide one is in `logic/bubble.rs`.)
 const TIP_HALF_WIDTH: f64 = 4.0;
-/// The least space between the tail and the bubble's corners.
-const TAIL_EDGE_GAP: f64 = 4.0;
 
 // The soft shadow under the bubble. The window is bigger than the bubble by
 // the margins, so the shadow has room to fade out.
@@ -98,7 +97,7 @@ impl SpeechBubble {
             words.width + 2.0 * PADDING_X,
             words.height + 2.0 * PADDING_Y + TAIL_HEIGHT,
         );
-        let place = place(size, pet, area);
+        let place = bubble::place(size.width, size.height, pet, area);
 
         // The window is the bubble plus room for its shadow, and room below
         // for the rise.
@@ -151,57 +150,6 @@ impl SpeechBubble {
         animator.setFrameOrigin(resting);
         animator.setAlphaValue(1.0);
         NSAnimationContext::endGrouping();
-    }
-}
-
-/// Where the tail is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Tail {
-    /// Distance from the left of the bubble.
-    x: f64,
-    /// False when the bubble is under the pet, so the tail is on top.
-    points_down: bool,
-}
-
-struct Place {
-    origin: NSPoint,
-    tail: Tail,
-}
-
-/// Works out where a bubble of this size should go.
-fn place(size: NSSize, pet: Point, area: Area) -> Place {
-    let pet_middle = pet.x + PET_SIZE / 2.0;
-
-    // Centred on the pet, but moved sideways if that would leave the screen.
-    let furthest_right = (area.x + area.width - size.width).max(area.x);
-    // Everything is rounded to whole points, so the square edges of the
-    // border and the stepped tail land on whole pixels and stay crisp. (The
-    // pet itself moves in fractions of a point.)
-    let x = (pet_middle - size.width / 2.0)
-        .clamp(area.x, furthest_right)
-        .round();
-
-    // Above the pet, or below it if there is no room.
-    let above = pet.y + PET_SIZE;
-    let points_down = above + size.height <= area.y + area.height;
-    let y = if points_down {
-        above
-    } else {
-        pet.y - size.height
-    }
-    .round();
-
-    // The tail still points at the pet, but stays clear of the corners.
-    let margin = TAIL_HALF_WIDTH + TAIL_EDGE_GAP;
-    let tail = Tail {
-        x: (pet_middle - x)
-            .clamp(margin, (size.width - margin).max(margin))
-            .round(),
-        points_down,
-    };
-    Place {
-        origin: NSPoint::new(x, y),
-        tail,
     }
 }
 
@@ -372,57 +320,4 @@ fn shapes(bubble: NSRect, tail: Tail) -> (Retained<NSBezierPath>, Retained<NSBez
         path
     };
     (path(outside), path(inside))
-}
-
-// Tests: run with `cargo test`. Not included in the finished app.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SCREEN: Area = Area {
-        x: 0.0,
-        y: 0.0,
-        width: 1000.0,
-        height: 800.0,
-    };
-    const SIZE: NSSize = NSSize::new(200.0, 36.0);
-
-    #[test]
-    fn sits_centred_above_the_pet() {
-        let place = place(SIZE, Point { x: 400.0, y: 300.0 }, SCREEN);
-        assert_eq!(place.origin, NSPoint::new(348.0, 396.0));
-        assert_eq!(place.tail.x, 100.0);
-        assert!(place.tail.points_down);
-    }
-
-    #[test]
-    fn stays_on_screen_and_keeps_pointing_at_the_pet() {
-        let left = place(SIZE, Point { x: 0.0, y: 300.0 }, SCREEN);
-        assert_eq!(left.origin.x, 0.0);
-        assert_eq!(left.tail.x, 48.0); // The middle of the pet.
-
-        let right = place(SIZE, Point { x: 904.0, y: 300.0 }, SCREEN);
-        assert_eq!(right.origin.x, 800.0);
-        assert_eq!(right.tail.x, 152.0);
-    }
-
-    #[test]
-    fn lands_on_whole_points_so_the_edges_stay_crisp() {
-        // The pet is part-way between points, and the bubble is an odd width.
-        let place = place(
-            NSSize::new(201.0, 36.0),
-            Point { x: 31.3, y: 300.7 },
-            SCREEN,
-        );
-        assert_eq!(place.origin.x.fract(), 0.0);
-        assert_eq!(place.origin.y.fract(), 0.0);
-        assert_eq!(place.tail.x.fract(), 0.0);
-    }
-
-    #[test]
-    fn goes_under_the_pet_at_the_top_of_the_screen() {
-        let place = place(SIZE, Point { x: 400.0, y: 704.0 }, SCREEN);
-        assert_eq!(place.origin.y, 704.0 - 36.0);
-        assert!(!place.tail.points_down);
-    }
 }

@@ -256,6 +256,18 @@ impl Pet {
         }
     }
 
+    /// Puts the pet at `position`, on a display now described by `area`.
+    ///
+    /// For when the numbers for the same place on screen change. On Windows,
+    /// points depend on the display's scale (see `win/screens.rs`), so when
+    /// the user changes it, or the pet ends up on a display with another
+    /// one, its position must be given again in the new display's points.
+    /// Whatever it was doing carries on from there.
+    pub fn relocate(&mut self, position: Point, area: Area) {
+        self.area = area;
+        self.position = area.keep_inside(position);
+    }
+
     /// Says something for a while, replacing whatever it was saying.
     pub fn say(&mut self, text: &'static str, time: Duration, now: Duration) {
         self.speech = Some(Speech {
@@ -684,6 +696,26 @@ mod tests {
         });
         test.run(60.0);
         assert_eq!(test.pet.position, Point { x: 10.0, y: 20.0 });
+    }
+
+    #[test]
+    fn relocating_moves_it_and_keeps_it_inside_the_new_area() {
+        let mut test = Test::new(4);
+        // The same display, measured in bigger points: two thirds the size.
+        let smaller = Area {
+            width: 1000.0 * 2.0 / 3.0,
+            height: 800.0 * 2.0 / 3.0,
+            ..SCREEN
+        };
+        test.pet.relocate(Point { x: 200.0, y: 100.0 }, smaller);
+        assert_eq!(test.pet.position, Point { x: 200.0, y: 100.0 });
+        // Somewhere that no longer fits is moved inside.
+        test.pet.relocate(Point { x: 900.0, y: 700.0 }, smaller);
+        assert_eq!(test.pet.position, smaller.top_right());
+        // Walks carry on, inside the new area.
+        test.run_until_walking();
+        test.run(20.0);
+        assert!(is_inside(test.pet.position, smaller));
     }
 
     #[test]

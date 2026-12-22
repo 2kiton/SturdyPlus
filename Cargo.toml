@@ -50,7 +50,8 @@ features = [
     "Win32_Graphics_DirectWrite",     # Drawing text, with the built-in fonts.
     "Win32_Graphics_Dxgi_Common",     # Describes the pixels Direct2D draws.
     "Win32_Graphics_Dwm",             # A dark title bar in Dark Mode.
-    "Win32_Graphics_Gdi",             # The older drawing system that windows still use.
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",         # Reading the pet's picture.             # The older drawing system that windows still use.
     "Win32_Media_Audio",              # Sounds.
     "Win32_System_Com",               # Windows' system for sharing objects between parts of Windows.
     "Win32_System_LibraryLoader",

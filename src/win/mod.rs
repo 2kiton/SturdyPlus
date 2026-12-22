@@ -1,5 +1,5 @@
-//! The Windows side of the app: the timer window, the tray icon, and
-//! reading the clock and settings.
+//! The Windows side of the app: the timer window, the tray icon, the pet,
+//! and reading the clock and settings.
 //!
 //! Code here displays things and passes events along. Decisions, such as
 //! when a break starts, belong in `logic/`, which the Mac version shares.
@@ -11,9 +11,17 @@ mod app;
 mod clock;
 mod draw;
 mod files;
+mod overlay;
+mod pet_controller;
+mod pet_image;
+mod pet_window;
+mod screens;
 mod sound;
+mod speech_bubble;
+mod sweat_window;
 mod theme;
 mod timer_window;
+mod tooltip;
 mod tray;
 
 /// Starts the app and keeps it running until the user quits.

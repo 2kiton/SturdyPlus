@@ -1,20 +1,21 @@
 //! Drawing on Windows: smooth shapes with Direct2D, and text with DirectWrite
 //! in the fonts built into the app.
 //!
-//! The timer window and the tray icon draw through a `Painter`. Each drawing
+//! The timer window, the tray icon and the pet draw through a `Painter`. Each drawing
 //! starts with `begin`, which gives a `Canvas` to draw on, measured in DIPs
 //! ("device-independent pixels", 1/96 of an inch: Windows' equivalent of a
 //! macOS point). Direct2D scales them up on high-resolution screens.
 
 use std::cell::RefCell;
 
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
     D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
@@ -30,6 +31,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::core::{Interface, PCWSTR, Result, w};
 
 /// Incline's fonts, built into the app so nothing needs installing. Their
@@ -109,6 +111,9 @@ pub struct Painter {
     formats: RefCell<Vec<(Font, IDWriteTextFormat)>>,
     /// Draws into windows. It is made again if the graphics card is reset.
     window_target: RefCell<Option<ID2D1DCRenderTarget>>,
+    /// The same, for see-through pictures: the pet, its speech bubble and
+    /// sweat, and the tray icon.
+    picture_target: RefCell<Option<ID2D1DCRenderTarget>>,
 }
 
 impl Painter {
@@ -130,33 +135,39 @@ impl Painter {
             fonts,
             formats: RefCell::new(Vec::new()),
             window_target: RefCell::new(None),
+            picture_target: RefCell::new(None),
         })
     }
 
     /// Starts drawing into the part `area` (in pixels) of a window's device
     /// context, on a screen with `dpi` dots per inch (96 is normal size).
     pub fn begin(&self, hdc: HDC, area: &RECT, dpi: u32) -> Option<Canvas<'_>> {
-        let mut slot = self.window_target.borrow_mut();
+        let target = self.target(Surface::Window)?;
+        // ClearType: Windows' sharpest text, which needs a solid background.
+        self.start(target, Surface::Window, hdc, area, dpi, true)
+    }
+
+    /// Starts drawing into a see-through picture, such as an icon. With
+    /// `dpi` 96, it is measured in pixels.
+    pub fn begin_picture(&self, hdc: HDC, area: &RECT, dpi: u32) -> Option<Canvas<'_>> {
+        let target = self.target(Surface::Picture)?;
+        self.start(target, Surface::Picture, hdc, area, dpi, false)
+    }
+
+    /// The render target for a kind of surface, made the first time.
+    fn target(&self, surface: Surface) -> Option<ID2D1DCRenderTarget> {
+        let (slot, alpha) = match surface {
+            Surface::Window => (&self.window_target, D2D1_ALPHA_MODE_IGNORE),
+            Surface::Picture => (&self.picture_target, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        };
+        let mut slot = slot.borrow_mut();
         if slot.is_none() {
             *slot = self
-                .make_target(D2D1_ALPHA_MODE_IGNORE)
+                .make_target(alpha)
                 .inspect_err(|error| eprintln!("Could not start drawing: {error}"))
                 .ok();
         }
-        let target = slot.clone()?;
-        drop(slot);
-        // ClearType: Windows' sharpest text, which needs a solid background.
-        self.start(target, hdc, area, dpi, true)
-    }
-
-    /// Starts drawing into a see-through picture, such as an icon. It is
-    /// measured in pixels, not DIPs.
-    pub fn begin_picture(&self, hdc: HDC, area: &RECT) -> Option<Canvas<'_>> {
-        let target = self
-            .make_target(D2D1_ALPHA_MODE_PREMULTIPLIED)
-            .inspect_err(|error| eprintln!("Could not start drawing an icon: {error}"))
-            .ok()?;
-        self.start(target, hdc, area, 96, false)
+        slot.clone()
     }
 
     /// A "render target": what Direct2D draws into. A DC render target draws
@@ -181,6 +192,7 @@ impl Painter {
     fn start(
         &self,
         target: ID2D1DCRenderTarget,
+        surface: Surface,
         hdc: HDC,
         area: &RECT,
         dpi: u32,
@@ -204,6 +216,7 @@ impl Painter {
             Some(Canvas {
                 painter: self,
                 target,
+                surface,
                 brush,
                 width: (area.right - area.left) as f32 / scale,
                 height: (area.bottom - area.top) as f32 / scale,
@@ -316,10 +329,20 @@ fn load_fonts(dwrite: &IDWriteFactory5) -> Result<IDWriteFontCollection> {
     }
 }
 
+/// What a canvas draws into, which decides how see-through pixels work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    /// A window's controls, on a solid background.
+    Window,
+    /// A see-through picture.
+    Picture,
+}
+
 /// Something being drawn. Call `finish` when done.
 pub struct Canvas<'a> {
     painter: &'a Painter,
     target: ID2D1DCRenderTarget,
+    surface: Surface,
     /// One brush, recoloured for each shape.
     brush: ID2D1SolidColorBrush,
     /// The size of the area, in DIPs.
@@ -338,6 +361,41 @@ impl Canvas<'_> {
         // SAFETY: a plain call on a valid brush.
         unsafe { self.brush.SetColor(&colour) };
         &self.brush
+    }
+
+    /// Fills a rectangle with square corners.
+    pub fn rect(&self, area: D2D_RECT_F, colour: D2D1_COLOR_F) {
+        // SAFETY: drawing is under way.
+        unsafe { self.target.FillRectangle(&area, self.paint(colour)) };
+    }
+
+    /// Draws a picture into `area`. `mirrored` flips it left to right, and
+    /// `sharp` enlarges it with square pixels, for pixel art.
+    pub fn picture(&self, picture: &IWICBitmapSource, area: D2D_RECT_F, mirrored: bool, sharp: bool) {
+        // SAFETY: drawing is under way, and `picture` is a valid picture.
+        unsafe {
+            let Ok(bitmap) = self.target.CreateBitmapFromWicBitmap(picture, None) else {
+                return;
+            };
+            if mirrored {
+                let middle = Vector2 {
+                    x: (area.left + area.right) / 2.0,
+                    y: 0.0,
+                };
+                self.target
+                    .SetTransform(&Matrix3x2::scale_around(-1.0, 1.0, middle));
+            }
+            let mode = if sharp {
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+            } else {
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+            };
+            self.target.DrawBitmap(&bitmap, Some(&area), 1.0, mode, None);
+            if mirrored {
+                // Back to normal for anything drawn next.
+                self.target.SetTransform(&Matrix3x2::identity());
+            }
+        }
     }
 
     /// Fills a rectangle with fully rounded ends.
@@ -433,7 +491,11 @@ impl Canvas<'_> {
         if let Err(error) = unsafe { self.target.EndDraw(None, None) } {
             // Usually the graphics card was reset. Start afresh next time.
             eprintln!("Drawing failed: {error}");
-            self.painter.window_target.borrow_mut().take();
+            let slot = match self.surface {
+                Surface::Window => &self.painter.window_target,
+                Surface::Picture => &self.painter.picture_target,
+            };
+            slot.borrow_mut().take();
         }
     }
 }

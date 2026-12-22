@@ -5,6 +5,7 @@
 //!
 //! Each file added to this folder must also be listed here.
 
+pub mod bubble;
 pub mod day;
 pub mod focus_log;
 pub mod labels;

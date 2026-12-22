@@ -4,7 +4,10 @@
 //! How a click travels through the app:
 //!   button in `timer_window.rs`, or menu item in `tray.rs`
 //!   -> `handle` here, as a `Command` -> `logic/timer.rs`
-//!   -> `refresh`, which updates the window and tray icon to match.
+//!   -> `refresh`, which updates the window, tray icon and pet to match.
+//!
+//! The pet lives in `pet_controller.rs`. This file tells it what the timer
+//! is doing, and whether it should be out.
 //!
 //! Time spent focusing goes from the timer to the focus log, which is saved
 //! about once a minute and whenever focusing stops (`record_focus`).
@@ -24,9 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::logic::focus_log::FocusLog;
+use crate::logic::lines::Mood;
 use crate::logic::settings::Settings;
 use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
 use crate::win::draw::Painter;
+use crate::win::pet_controller::PetController;
 use crate::win::timer_window::{self, TimerWindow, View};
 use crate::win::tray::{Shown, Tray};
 use crate::win::{clock, files, sound};
@@ -45,6 +50,8 @@ pub enum Command {
     StartOrPause,
     Skip,
     Reset,
+    /// Lets the pet out or puts it away, until the app is restarted.
+    TogglePet,
     ShowTimer,
     Quit,
 }
@@ -62,6 +69,10 @@ struct App {
     next_focus_save: Cell<Duration>,
     window: Rc<TimerWindow>,
     tray: Rc<Tray>,
+    pet: Rc<PetController>,
+    /// Whether the user wants the pet out before a focus session starts.
+    /// During sessions and breaks it is out regardless.
+    pet_wanted: Cell<bool>,
     /// The repeating update's number. Only exists while the timer is running.
     ticker: Cell<Option<usize>>,
 }
@@ -112,11 +123,13 @@ pub fn run() {
     let settings = load_settings();
     let app = App {
         timer: RefCell::new(PomodoroTimer::new(timer_config(&settings))),
+        pet_wanted: Cell::new(settings.show_pet),
         settings,
         focus_log: RefCell::new(FocusLog::default()),
         next_focus_save: Cell::new(Duration::ZERO),
         window: TimerWindow::new(Rc::clone(&painter)),
-        tray: Tray::new(painter),
+        tray: Tray::new(Rc::clone(&painter)),
+        pet: PetController::new(painter),
         ticker: Cell::new(None),
     };
     let window = app.window.hwnd();
@@ -164,6 +177,12 @@ impl App {
                 }
             }
             Command::Skip => self.timer.borrow_mut().skip(now),
+            Command::TogglePet => {
+                // Ignored while the pet insists on being out.
+                if self.timer.borrow().pet_can_hide() {
+                    self.pet_wanted.set(!self.pet_wanted.get());
+                }
+            }
             Command::Reset => {
                 // Count a session that ran out just before the click.
                 self.end_phase_if_due(now);
@@ -194,13 +213,14 @@ impl App {
     }
 
     /// Moves to the next phase if time has run out. If so, plays the sound if
-    /// it is turned on. Returns whether it ended.
+    /// it is turned on, and the pet announces it. Returns whether it ended.
     fn end_phase_if_due(&self, now: Duration) -> bool {
         let ended = self.timer.borrow_mut().tick(now);
-        if let Some(ended) = ended
-            && self.settings.sound
-        {
-            sound::play_phase_end(ended);
+        if let Some(ended) = ended {
+            if self.settings.sound {
+                sound::play_phase_end(ended);
+            }
+            self.pet.announce(ended);
         }
         ended.is_some()
     }
@@ -242,10 +262,19 @@ impl App {
         }
 
         // Let go of the timer before updating the screen (see `Shown::of`).
-        let (view, shown, running) = {
+        let (view, shown, running, mood, pet_visible) = {
             let timer = self.timer.borrow();
-            (View::of(&timer, now), Shown::of(&timer, now), timer.is_running())
+            let pet_visible = !timer.pet_can_hide() || self.pet_wanted.get();
+            (
+                View::of(&timer, pet_visible, now),
+                Shown::of(&timer, pet_visible, now),
+                timer.is_running(),
+                mood(&timer),
+                pet_visible,
+            )
         };
+        self.pet.set_mood(mood);
+        self.pet.set_visible(pet_visible);
         self.window.update(view);
         self.tray.update(shown);
 
@@ -277,6 +306,17 @@ extern "system" fn on_tick(_window: HWND, _message: u32, _id: usize, _time: u32)
         app.end_phase_if_due(now);
         app.refresh(now);
     });
+}
+
+/// What the user is doing, according to the timer, so the pet says
+/// fitting things.
+fn mood(timer: &PomodoroTimer) -> Mood {
+    match timer.phase() {
+        Phase::Focus if timer.is_running() => Mood::Working,
+        Phase::Focus => Mood::Waiting,
+        // Even before Start is pressed: it has just announced the break.
+        Phase::ShortBreak | Phase::LongBreak => Mood::Resting,
+    }
 }
 
 /// Reads the user's settings from their file.

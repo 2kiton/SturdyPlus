@@ -56,6 +56,7 @@ const MENU_SKIP: usize = 2;
 const MENU_RESET: usize = 3;
 const MENU_SHOW: usize = 4;
 const MENU_QUIT: usize = 5;
+const MENU_PET: usize = 6;
 
 /// Everything the icon and its menu show.
 #[derive(Clone, PartialEq)]
@@ -69,6 +70,9 @@ pub struct Shown {
     /// The first line of the menu.
     status: String,
     start_text: &'static str,
+    /// Whether the pet is out, and whether the user may put it away now.
+    pet_visible: bool,
+    pet_can_hide: bool,
     /// Whether the taskbar is dark, which decides the icon's colours.
     dark: bool,
 }
@@ -81,7 +85,7 @@ impl Shown {
     /// icon waits on Explorer, and Windows may deliver other messages to the
     /// app meanwhile, such as "the PC is shutting down", which needs the
     /// timer.
-    pub fn of(timer: &PomodoroTimer, now: Duration) -> Self {
+    pub fn of(timer: &PomodoroTimer, pet_visible: bool, now: Duration) -> Self {
         let remaining = timer.remaining(now);
         let started = timer.is_running() || timer.is_paused();
         let phase_name = labels::phase_name(timer.phase());
@@ -99,6 +103,8 @@ impl Shown {
             tooltip,
             status: format!("{phase_name}: {}", labels::progress_text(timer)),
             start_text: labels::start_button_text(timer),
+            pet_visible,
+            pet_can_hide: timer.pet_can_hide(),
             dark: theme::taskbar_is_dark(),
         }
     }
@@ -272,7 +278,7 @@ impl Tray {
                 right: size,
                 bottom: size,
             };
-            if let Some(canvas) = self.painter.begin_picture(dc, &area) {
+            if let Some(canvas) = self.painter.begin_picture(dc, &area, 96) {
                 paint_icon(&canvas, shown, size as f32);
                 canvas.finish();
             }
@@ -329,6 +335,13 @@ impl Tray {
             item(MF_STRING, MENU_SKIP, "Skip");
             item(MF_STRING, MENU_RESET, "Reset");
             separator();
+            // Greyed out while the pet has to stay out, as on the Mac.
+            let pet_flags = if shown.pet_can_hide {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            };
+            item(pet_flags, MENU_PET, labels::pet_button_text(shown.pet_visible));
             item(MF_STRING, MENU_SHOW, "Show Timer");
             item(MF_STRING, MENU_QUIT, "Quit Sturdy+");
 
@@ -361,6 +374,7 @@ impl Tray {
             MENU_SKIP => Command::Skip,
             MENU_RESET => Command::Reset,
             MENU_SHOW => Command::ShowTimer,
+            MENU_PET => Command::TogglePet,
             MENU_QUIT => Command::Quit,
             _ => return,
         };
