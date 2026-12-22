@@ -50,7 +50,8 @@ impl TimerWindow {
     /// Builds the window without showing it.
     ///
     /// `target` is the object that receives button clicks. It must have the
-    /// methods `startOrPause:`, `skipPhase:`, `resetPhase:` and `togglePet:`.
+    /// methods `startOrPause:`, `skipPhase:`, `resetPhase:`, `togglePet:`,
+    /// `showStats:` and `showSettings:`.
     pub fn new(target: &AnyObject, mtm: MainThreadMarker) -> Self {
         // --- What it shows ---
         let phase_pill = PhasePill::new(mtm);
@@ -71,7 +72,7 @@ impl TimerWindow {
 
         // --- Buttons ---
         // SAFETY: `target` has every action used here; see above.
-        let (reset_button, start_button, skip_button, pet_button) = unsafe {
+        let (reset_button, start_button, skip_button, pet_button, stats_button, settings_button) = unsafe {
             (
                 PillButton::new(
                     "Reset",
@@ -95,6 +96,22 @@ impl TimerWindow {
                     target,
                     mtm,
                 ),
+                // The same windows as "Stats…" and "Settings…" in the menu
+                // bar countdown, easier to find here.
+                PillButton::new(
+                    "Stats",
+                    ButtonStyle::Outlined,
+                    sel!(showStats:),
+                    target,
+                    mtm,
+                ),
+                PillButton::new(
+                    "Settings",
+                    ButtonStyle::Outlined,
+                    sel!(showSettings:),
+                    target,
+                    mtm,
+                ),
             )
         };
         // "\r" is the Return key.
@@ -102,8 +119,10 @@ impl TimerWindow {
         start_button.set_min_width(START_BUTTON_WIDTH);
         pet_button.make_small();
         pet_button.set_min_width(PET_BUTTON_WIDTH);
+        stats_button.make_small();
+        settings_button.make_small();
 
-        // --- Layout: a row of buttons inside a column ---
+        // --- Layout: two rows of buttons inside a column ---
         let buttons = NSStackView::stackViewWithViews(
             &NSArray::from_slice(&[
                 as_view(&**reset_button),
@@ -113,6 +132,16 @@ impl TimerWindow {
             mtm,
         );
         buttons.setSpacing(8.0);
+        // The smaller buttons, under the main ones.
+        let small_buttons = NSStackView::stackViewWithViews(
+            &NSArray::from_slice(&[
+                as_view(&**pet_button),
+                as_view(&**stats_button),
+                as_view(&**settings_button),
+            ]),
+            mtm,
+        );
+        small_buttons.setSpacing(8.0);
 
         let column = NSStackView::stackViewWithViews(
             &NSArray::from_slice(&[
@@ -121,7 +150,7 @@ impl TimerWindow {
                 as_view(&progress_bar),
                 as_view(&progress_label),
                 &buttons,
-                as_view(&**pet_button),
+                &small_buttons,
             ]),
             mtm,
         );
