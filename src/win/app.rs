@@ -12,7 +12,9 @@
 //! them into effect (`apply_settings`).
 //!
 //! Time spent focusing goes from the timer to the focus log, which is saved
-//! about once a minute and whenever focusing stops (`record_focus`).
+//! about once a minute and whenever focusing stops (`record_focus`). The
+//! Stats window shows the log, and is brought up to date as it changes
+//! (`update_stats`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -36,6 +38,7 @@ use crate::win::draw::Painter;
 use crate::win::pet_controller::PetController;
 use crate::win::pet_image::PetPicture;
 use crate::win::settings_window::SettingsWindow;
+use crate::win::stats_window::StatsWindow;
 use crate::win::timer_window::{self, TimerWindow, View};
 use crate::win::tray::{Shown, Tray};
 use crate::win::{app_watch, clock, files, sound};
@@ -58,6 +61,7 @@ pub enum Command {
     TogglePet,
     ShowTimer,
     ShowSettings,
+    ShowStats,
     Quit,
 }
 
@@ -78,6 +82,8 @@ struct App {
     pet: Rc<PetController>,
     /// Made the first time it is opened.
     settings_window: OnceCell<Rc<SettingsWindow>>,
+    /// The same.
+    stats_window: OnceCell<Rc<StatsWindow>>,
     painter: Rc<Painter>,
     /// Whether the user wants the pet out before a focus session starts.
     /// During sessions and breaks it is out regardless.
@@ -109,6 +115,12 @@ pub fn handle(command: Command) {
 /// Saves new settings from the Settings window and puts them into effect.
 pub fn apply_settings(new: &Settings) {
     with_app(|app| app.apply_settings(new));
+}
+
+/// Gives the Stats window the latest numbers, if it has been opened. Called
+/// by the window itself when the user comes back to it, and at midnight.
+pub fn update_stats() {
+    with_app(App::update_stats);
 }
 
 /// Starts the app and keeps it running until the user quits.
@@ -146,6 +158,7 @@ pub fn run() {
         tray: Tray::new(Rc::clone(&painter)),
         pet: PetController::new(Rc::clone(&painter), picture),
         settings_window: OnceCell::new(),
+        stats_window: OnceCell::new(),
         painter,
         ticker: Cell::new(None),
     };
@@ -172,7 +185,7 @@ fn message_loop() {
     // `GetMessageW` returns 0 when it's time to quit, and -1 on an error.
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            // In the timer and Settings windows, this lets Tab move between
+            // In the timer, Settings and Stats windows, this lets Tab move between
             // the controls and Enter press them, as in a dialog box.
             let window = GetAncestor(message.hwnd, GA_ROOT);
             let handled = is_dialog(window) && IsDialogMessageW(window, &message).as_bool();
@@ -193,7 +206,11 @@ fn is_dialog(window: HWND) -> bool {
             || app
                 .settings_window
                 .get()
-                .is_some_and(|settings| settings.hwnd() == window);
+                .is_some_and(|settings| settings.hwnd() == window)
+            || app
+                .stats_window
+                .get()
+                .is_some_and(|stats| stats.hwnd() == window);
     });
     found && !window.is_invalid()
 }
@@ -235,6 +252,14 @@ impl App {
                     let settings = self.settings.borrow().clone();
                     SettingsWindow::new(Rc::clone(&self.painter), settings)
                 });
+                window.show();
+                return;
+            }
+            Command::ShowStats => {
+                let window = self
+                    .stats_window
+                    .get_or_init(|| StatsWindow::new(Rc::clone(&self.painter)));
+                self.update_stats();
                 window.show();
                 return;
             }
@@ -305,6 +330,10 @@ impl App {
         let just_stopped = self.record_focus() && !focusing;
         if just_stopped || now >= self.next_focus_save.get() {
             self.write_focus_log(now);
+            // Only while it's open: it catches up when shown again.
+            if self.stats_window.get().is_some_and(|stats| stats.is_visible()) {
+                self.update_stats();
+            }
         }
 
         // Let go of the timer before updating the screen (see `Shown::of`).
@@ -337,6 +366,19 @@ impl App {
                 self.ticker.set(Some(id));
             }
         }
+    }
+
+    /// Gives the Stats window the latest numbers, if it has been opened.
+    fn update_stats(&self) {
+        let Some(window) = self.stats_window.get() else {
+            return;
+        };
+        let Some(path) = files::focus_log_path() else {
+            return;
+        };
+        // Read first, so the log isn't borrowed while the window changes.
+        let history = self.focus_log.borrow().history(&path);
+        window.update(history, clock::local_time(clock::now()).day);
     }
 
     /// Sends the pet after the app in front if it is on the hostile list

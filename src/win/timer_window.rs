@@ -67,7 +67,7 @@ const COUNTDOWN_ROW: (f32, f32) = (PILL_ROW.0 + PILL_ROW.1 + 2.0, 80.0);
 const BAR_ROW: (f32, f32) = (COUNTDOWN_ROW.0 + COUNTDOWN_ROW.1 + 14.0, 8.0);
 const PROGRESS_ROW: (f32, f32) = (BAR_ROW.0 + BAR_ROW.1 + 10.0, 16.0);
 const BUTTON_ROW: (f32, f32) = (PROGRESS_ROW.0 + PROGRESS_ROW.1 + 20.0, 36.0);
-/// The small "Hide Pet" and "Settings" buttons, under the others.
+/// The small "Hide Pet", "Stats" and "Settings" buttons, under the others.
 const PET_ROW: (f32, f32) = (BUTTON_ROW.0 + BUTTON_ROW.1 + 12.0, 26.0);
 const WINDOW_HEIGHT: f32 = PET_ROW.0 + PET_ROW.1 + PADDING;
 
@@ -128,6 +128,7 @@ const ID_ENTER: u16 = IDOK.0 as u16;
 const ID_SKIP: u16 = 21;
 const ID_PET: u16 = 23;
 const ID_SETTINGS: u16 = 24;
+const ID_STATS: u16 = 25;
 
 /// The style of the window: a title bar with close and minimise buttons, but
 /// no resizing. `WS_CLIPCHILDREN` stops the background being painted over
@@ -191,6 +192,7 @@ struct Controls {
     start: HWND,
     skip: HWND,
     pet: HWND,
+    stats: HWND,
     settings: HWND,
 }
 
@@ -282,6 +284,7 @@ impl TimerWindow {
                     button,
                     ID_PET,
                 ),
+                stats: child(hwnd, instance, w!("BUTTON"), "Stats", button, ID_STATS),
                 settings: child(hwnd, instance, w!("BUTTON"), "Settings", button, ID_SETTINGS),
             });
         }
@@ -295,6 +298,7 @@ impl TimerWindow {
                 controls.start,
                 controls.skip,
                 controls.pet,
+                controls.stats,
                 controls.settings,
             ] {
                 accessibility::set_role(control, Role::Button);
@@ -482,8 +486,8 @@ impl TimerWindow {
             x += width + BUTTON_GAP;
         }
 
-        // The pet and Settings buttons, centred under them. The pet button
-        // is wide enough for either of its labels.
+        // The pet, Stats and Settings buttons, centred under them. The pet
+        // button is wide enough for either of its labels.
         let fit_small = |words: &str| {
             self.painter.measure(words, PET_BUTTON_FONT).0 + 2.0 * PET_BUTTON_PADDING
         };
@@ -491,10 +495,17 @@ impl TimerWindow {
             .max(fit_small(labels::pet_button_text(false)))
             .max(PET_BUTTON_WIDTH)
             .ceil();
+        let stats_width = fit_small("Stats").ceil();
         let settings_width = fit_small("Settings").ceil();
-        let mut x = (WINDOW_WIDTH - pet_width - BUTTON_GAP - settings_width) / 2.0;
+        let row_width = pet_width + stats_width + settings_width + 2.0 * BUTTON_GAP;
+        let mut x = (WINDOW_WIDTH - row_width) / 2.0;
         let (top, height) = PET_ROW;
-        for (control, width) in [(controls.pet, pet_width), (controls.settings, settings_width)] {
+        let row = [
+            (controls.pet, pet_width),
+            (controls.stats, stats_width),
+            (controls.settings, settings_width),
+        ];
+        for (control, width) in row {
             let area = RECT {
                 left: px(x - FOCUS_ROOM),
                 top: px(top - FOCUS_ROOM),
@@ -557,7 +568,8 @@ impl TimerWindow {
     fn all_controls(&self) -> Vec<HWND> {
         self.controls.get().map_or_else(Vec::new, |c| {
             vec![
-                c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip, c.pet, c.settings,
+                c.pill, c.countdown, c.bar, c.progress, c.reset, c.start, c.skip, c.pet, c.stats,
+                c.settings,
             ]
         })
     }
@@ -584,6 +596,7 @@ impl TimerWindow {
                     ID_SKIP => Command::Skip,
                     ID_PET => Command::TogglePet,
                     ID_SETTINGS => Command::ShowSettings,
+                    ID_STATS => Command::ShowStats,
                     _ => return Some(LRESULT(0)),
                 };
                 app::handle(command);
@@ -680,6 +693,7 @@ impl TimerWindow {
             (controls.start, ID_START),
             (controls.skip, ID_SKIP),
             (controls.pet, ID_PET),
+            (controls.stats, ID_STATS),
             (controls.settings, ID_SETTINGS),
         ]
         .into_iter()
@@ -725,6 +739,7 @@ impl TimerWindow {
                     let words = labels::pet_button_text(view.pet_visible);
                     draw_button(&canvas, words, PET_BUTTON_FONT, None, look);
                 }
+                ID_STATS => draw_button(&canvas, "Stats", PET_BUTTON_FONT, None, look),
                 ID_SETTINGS => draw_button(&canvas, "Settings", PET_BUTTON_FONT, None, look),
                 _ => {}
             }

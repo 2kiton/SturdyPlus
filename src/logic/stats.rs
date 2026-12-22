@@ -92,6 +92,38 @@ impl Week {
     }
 }
 
+// ----- Wording, shared by the Mac's and Windows' Stats windows -----
+
+/// The numbers under the chart, in the order `Week::numbers` gives them.
+pub const NUMBER_NAMES: [&str; 3] = ["Focus time", "Sessions finished", "Average active day"];
+
+/// The note at the bottom of the window.
+pub const EXPLANATION: &str = "Only time with the focus timer running counts, not pauses or breaks.";
+
+/// The arrow buttons, for tooltips and screen readers.
+pub const EARLIER_WEEK: &str = "Earlier week";
+pub const LATER_WEEK: &str = "Later week";
+
+/// The name of the week `weeks_back` weeks ago, such as "Last week".
+pub fn week_name(weeks_back: u32) -> String {
+    match weeks_back {
+        0 => "This week".to_owned(),
+        1 => "Last week".to_owned(),
+        _ => format!("{weeks_back} weeks ago"),
+    }
+}
+
+impl Week {
+    /// The numbers under the chart, in the order of `NUMBER_NAMES`.
+    pub fn numbers(&self) -> [String; 3] {
+        [
+            short_time(self.focus()),
+            self.sessions().to_string(),
+            short_time(self.average()),
+        ]
+    }
+}
+
 /// Whether the history has anything from before the week shown, so that there
 /// is a point in going further back.
 pub fn has_earlier(history: &History, today: Day, weeks_back: u32) -> bool {
@@ -261,6 +293,15 @@ mod tests {
         assert_eq!(dates(0), "14 – 20 December");
         assert_eq!(dates(2), "30 November – 6 December");
         assert_eq!(dates(52), "15 – 21 December 2025");
+    }
+
+    #[test]
+    fn names_weeks_and_their_numbers() {
+        assert_eq!(week_name(0), "This week");
+        assert_eq!(week_name(1), "Last week");
+        assert_eq!(week_name(3), "3 weeks ago");
+        let week = Week::new(&history(), today(), 0);
+        assert_eq!(week.numbers(), ["3h", "6", "1h 30m"]);
     }
 
     #[test]

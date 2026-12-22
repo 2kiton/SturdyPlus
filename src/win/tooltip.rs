@@ -1,17 +1,19 @@
 //! A tooltip: the small note that appears when the mouse rests on part of
 //! a window. Used for the greyed-out pet button, to say why it can't be
-//! pressed, as on the Mac.
+//! pressed, as on the Mac, and for the days in the Stats window.
 //!
 //! A greyed-out ("disabled") control gets no mouse messages; Windows sends
 //! them to the window it is in instead. So the tooltip watches an area of
 //! that window rather than the control itself.
+
+use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW, TTF_SUBCLASS,
     TOOLTIP_FLAGS, TTM_ACTIVATE, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP,
-    TTS_NOPREFIX, TTTOOLINFOW,
+    TTM_UPDATETIPTEXTW, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, SendMessageW, WINDOW_STYLE, WS_EX_TOPMOST, WS_POPUP,
@@ -28,7 +30,7 @@ pub struct Tooltip {
     owner: HWND,
     /// The words, kept alive and ending in a zero, as Windows reads them
     /// from here.
-    text: Vec<u16>,
+    text: RefCell<Vec<u16>>,
 }
 
 impl Tooltip {
@@ -62,7 +64,7 @@ impl Tooltip {
         let tooltip = Self {
             hwnd,
             owner,
-            text: text.encode_utf16().chain([0]).collect(),
+            text: RefCell::new(text.encode_utf16().chain([0]).collect()),
         };
         // `TTF_SUBCLASS` makes the tooltip watch the mouse over `owner` by
         // itself.
@@ -75,6 +77,12 @@ impl Tooltip {
     /// Changes the area of the owner the tooltip watches, in pixels.
     pub fn set_area(&self, area: RECT) {
         self.send(TTM_NEWTOOLRECTW, TOOLTIP_FLAGS(0), area);
+    }
+
+    /// Changes what the note says.
+    pub fn set_text(&self, text: &str) {
+        self.text.replace(text.encode_utf16().chain([0]).collect());
+        self.send(TTM_UPDATETIPTEXTW, TOOLTIP_FLAGS(0), RECT::default());
     }
 
     /// Switches the note on or off.
@@ -93,7 +101,7 @@ impl Tooltip {
             hwnd: self.owner,
             uId: AREA_ID,
             rect,
-            lpszText: PWSTR(self.text.as_ptr().cast_mut()),
+            lpszText: PWSTR(self.text.borrow().as_ptr().cast_mut()),
             ..Default::default()
         };
         self.message(message, 0, (&raw const info) as isize);

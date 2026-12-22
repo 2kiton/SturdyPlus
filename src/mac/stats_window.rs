@@ -15,7 +15,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSEdgeInsets, NSObject, NSString, ns_string};
 
 use crate::logic::day::Day;
-use crate::logic::stats::{self, History, WEEKDAYS, Week};
+use crate::logic::stats::{
+    self, EARLIER_WEEK, EXPLANATION, History, LATER_WEEK, NUMBER_NAMES, WEEKDAYS, Week,
+};
 use crate::mac::cards::{CARD_INSET, Card};
 use crate::mac::day_bar::{DAY_BAR_WIDTH, DayBar, DayBarContents};
 use crate::mac::page::{self, PAGE_PADDING, column, fixed_width, label, note, page_title};
@@ -23,11 +25,6 @@ use crate::mac::theme::{self, Colour, NsColour, Typeface};
 use crate::mac::widgets::{ButtonStyle, PillButton};
 
 const CARD_WIDTH: f64 = 7.0 * DAY_BAR_WIDTH + 2.0 * CARD_INSET;
-
-/// The numbers under the chart.
-const NUMBERS: [&str; 3] = ["Focus time", "Sessions finished", "Average active day"];
-
-const EXPLANATION: &str = "Only time with the focus timer running counts, not pauses or breaks.";
 
 pub struct StatsState {
     history: RefCell<History>,
@@ -49,7 +46,7 @@ struct Parts {
     later: Retained<PillButton>,
     /// Monday first.
     bars: Vec<Retained<DayBar>>,
-    /// In the order of `NUMBERS`.
+    /// In the order of `NUMBER_NAMES`.
     numbers: Vec<Retained<NSTextField>>,
 }
 
@@ -130,8 +127,8 @@ impl StatsWindow {
         week_label.setFont(Some(&theme::font(Typeface::Text, 15.0, theme::SEMIBOLD)));
         week_label.setTextColor(Some(&Colour::Ink.ns()));
         let dates_label = note("", mtm);
-        let earlier = self.arrow("←", "Earlier week", sel!(showEarlier:));
-        let later = self.arrow("→", "Later week", sel!(showLater:));
+        let earlier = self.arrow("←", EARLIER_WEEK, sel!(showEarlier:));
+        let later = self.arrow("→", LATER_WEEK, sel!(showLater:));
 
         let week = NSStackView::new(mtm);
         week.setAlignment(NSLayoutAttribute::CenterY);
@@ -156,7 +153,7 @@ impl StatsWindow {
         // --- The three numbers ---
         let mut numbers = Vec::new();
         let mut tiles = Vec::new();
-        for name in NUMBERS {
+        for name in NUMBER_NAMES {
             let number = label("", mtm);
             number.setFont(Some(&theme::font(Typeface::Display, 22.0, theme::BOLD)));
             number.setTextColor(Some(&Colour::Ink.ns()));
@@ -239,12 +236,9 @@ impl StatsWindow {
         let back = state.weeks_back.get();
         let week = Week::new(&history, today, back);
 
-        let name = match back {
-            0 => "This week".to_owned(),
-            1 => "Last week".to_owned(),
-            _ => format!("{back} weeks ago"),
-        };
-        parts.week_label.setStringValue(&NSString::from_str(&name));
+        parts
+            .week_label
+            .setStringValue(&NSString::from_str(&stats::week_name(back)));
         parts
             .dates_label
             .setStringValue(&NSString::from_str(&week.dates(today)));
@@ -269,12 +263,7 @@ impl StatsWindow {
             });
         }
 
-        let numbers = [
-            stats::short_time(week.focus()),
-            week.sessions().to_string(),
-            stats::short_time(week.average()),
-        ];
-        for (text, field) in numbers.iter().zip(&parts.numbers) {
+        for (text, field) in week.numbers().iter().zip(&parts.numbers) {
             field.setStringValue(&NSString::from_str(text));
         }
     }

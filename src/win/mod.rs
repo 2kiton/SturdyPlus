@@ -27,6 +27,7 @@ mod settings_page;
 mod settings_window;
 mod sound;
 mod speech_bubble;
+mod stats_window;
 mod sweat_window;
 mod theme;
 mod timer_window;
