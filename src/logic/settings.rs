@@ -1,7 +1,12 @@
 //! The user's settings: their defaults, and loading and saving them.
 //!
 //! They are stored as a small JSON file that can be read and edited by hand.
-//! This file doesn't decide where that is; `mac/files.rs` does.
+//! This file doesn't decide where that is; `mac/files.rs` and `win/files.rs`
+//! do.
+//!
+//! Apps are named differently on each system, so the list of apps to close
+//! starts differently on the Mac and on Windows, and each has its own list of
+//! apps that are never closed.
 //!
 //! To add a setting, add a field to `Settings` and its default below. Files
 //! saved by older versions keep working, as missing settings use the default.
@@ -70,9 +75,15 @@ pub enum ChaseApps {
 pub struct HostileApp {
     /// Shown in the settings window.
     pub name: String,
-    /// The app's unique ID, such as "com.hnc.Discord". Matching on this
-    /// rather than the name means a different app with a similar name is
-    /// never closed by mistake.
+    /// How the system knows the app. Matching on this rather than the name
+    /// shown means a different app with a similar name is never closed by
+    /// mistake.
+    ///
+    /// On the Mac, the app's unique ID, such as "com.hnc.Discord". Windows
+    /// has no such ID, so there it is the program's file name, such as
+    /// "Discord.exe", written "program" in the file. (Not its folder, which
+    /// changes when Discord updates.)
+    #[cfg_attr(windows, serde(rename = "program"))]
     pub bundle_id: String,
     /// Lets an app be paused without removing it from the list. If left out
     /// of the file, it counts as on.
@@ -86,7 +97,8 @@ fn switched_on() -> bool {
 
 /// Apps the pet never closes, even if someone adds them to the file by
 /// hand: closing these would break the desktop or log the user out.
-const PROTECTED_APPS: [&str; 9] = [
+#[cfg(not(windows))]
+const PROTECTED_APPS: &[&str] = &[
     "com.apple.finder",
     "com.apple.dock",
     "com.apple.loginwindow",
@@ -98,15 +110,79 @@ const PROTECTED_APPS: [&str; 9] = [
     "com.apple.SecurityAgent", // Password prompts.
 ];
 
+/// The same on Windows, by program name.
+#[cfg(windows)]
+const PROTECTED_APPS: &[&str] = &[
+    "explorer.exe", // The desktop, taskbar and File Explorer.
+    "dwm.exe",      // Draws every window.
+    "winlogon.exe",
+    "logonui.exe",            // The sign-in screen.
+    "lockapp.exe",            // The lock screen.
+    "consent.exe",            // "Do you want to allow this app to make changes?"
+    "credentialuibroker.exe", // Password prompts.
+    "csrss.exe",
+    "taskmgr.exe", // Task Manager, the user's way out.
+    "sihost.exe",
+    "applicationframehost.exe", // The frame around every Store app.
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe", // Search and Start on Windows 10.
+    "searchui.exe",
+    "shellhost.exe",     // Quick Settings and notifications.
+    "ctfmon.exe",        // Typing in other languages.
+    "textinputhost.exe", // The touch keyboard and emoji panel.
+    "sturdy-plus.exe",
+];
+
+/// Windows programs that only draw another program's windows, and the
+/// program they belong to. Steam's windows belong to its web helper, so
+/// when one is in front, the pet chases it, but closes Steam itself.
+///
+/// Programs that a listed one merely started, such as games started from
+/// Steam, are not on this list, and are never closed.
+#[cfg(windows)]
+const HELPERS: &[(&str, &str)] = &[("steamwebhelper.exe", "steam.exe")];
+
+/// The program a helper draws windows for, if `program` is one (see
+/// `HELPERS`).
+#[cfg(windows)]
+pub fn helped_program(program: &str) -> Option<&'static str> {
+    HELPERS
+        .iter()
+        .find(|(helper, _)| helper.eq_ignore_ascii_case(program))
+        .map(|(_, owner)| *owner)
+}
+
+/// The apps the pet goes after at first.
+#[cfg(not(windows))]
+fn default_hostile_apps() -> Vec<HostileApp> {
+    vec![
+        app("Discord", "com.hnc.Discord"),
+        app("Steam", "com.valvesoftware.steam"),
+        // The iPhone app, which runs on Macs with Apple chips.
+        app("Snapchat", "com.toyopagroup.picaboo"),
+    ]
+}
+
+/// The same on Windows. Snapchat has no Windows app.
+#[cfg(windows)]
+fn default_hostile_apps() -> Vec<HostileApp> {
+    vec![app("Discord", "Discord.exe"), app("Steam", "steam.exe")]
+}
+
+fn app(name: &str, bundle_id: &str) -> HostileApp {
+    HostileApp {
+        name: name.to_owned(),
+        bundle_id: bundle_id.to_owned(),
+        enabled: true,
+    }
+}
+
 impl Default for Settings {
     /// The classic pomodoro lengths, with the sound and pet on, and the pet
-    /// after Discord, Steam and Snapchat during focus sessions.
+    /// after Discord, Steam and (on the Mac) Snapchat during focus sessions.
     fn default() -> Self {
-        let app = |name: &str, bundle_id: &str| HostileApp {
-            name: name.to_owned(),
-            bundle_id: bundle_id.to_owned(),
-            enabled: true,
-        };
         Self {
             focus_minutes: 25,
             short_break_minutes: 5,
@@ -116,12 +192,7 @@ impl Default for Settings {
             sound: true,
             show_pet: true,
             chase_apps: ChaseApps::DuringFocus,
-            hostile_apps: vec![
-                app("Discord", "com.hnc.Discord"),
-                app("Steam", "com.valvesoftware.steam"),
-                // The iPhone app, which runs on Macs with Apple chips.
-                app("Snapchat", "com.toyopagroup.picaboo"),
-            ],
+            hostile_apps: default_hostile_apps(),
             pet_picture: None,
             pet_faces: Facing::Left,
         }
@@ -131,7 +202,7 @@ impl Default for Settings {
 /// Why an app couldn't be added to the hostile list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddAppError {
-    /// Part of macOS, such as Finder. See `PROTECTED_APPS`.
+    /// Part of the system, such as Finder. See `PROTECTED_APPS`.
     Protected,
     /// It is on the list already.
     AlreadyListed,
@@ -149,7 +220,7 @@ impl Settings {
     /// Whether the pet should close this app: it is listed, switched on, and
     /// not one of the protected apps.
     pub fn is_hostile(&self, bundle_id: &str) -> bool {
-        // App IDs are not case-sensitive on macOS.
+        // App IDs are not case-sensitive on macOS, nor file names on Windows.
         !is_protected(bundle_id)
             && self
                 .hostile_apps
@@ -234,6 +305,31 @@ mod tests {
     use crate::logic::storage::TestFolder;
     use std::path::PathBuf;
 
+    // Example apps, as each system names them.
+    #[cfg(not(windows))]
+    mod names {
+        pub const DISCORD: &str = "com.hnc.Discord";
+        pub const STEAM: &str = "com.valvesoftware.steam";
+        pub const BROWSERS: [&str; 2] = ["com.apple.Safari", "com.google.Chrome"];
+        /// Starts like Discord's ID, but isn't it.
+        pub const LOOKALIKE: &str = "com.hnc.Discord.helper";
+        pub const PROTECTED: [&str; 3] = ["com.apple.finder", "com.apple.Finder", "com.apple.dock"];
+        pub const GAME: &str = "com.example.game";
+        /// What the ID is called in the file.
+        pub const KEY: &str = "bundle_id";
+    }
+    #[cfg(windows)]
+    mod names {
+        pub const DISCORD: &str = "Discord.exe";
+        pub const STEAM: &str = "steam.exe";
+        pub const BROWSERS: [&str; 2] = ["msedge.exe", "chrome.exe"];
+        pub const LOOKALIKE: &str = "Discord.exe.exe";
+        pub const PROTECTED: [&str; 3] = ["explorer.exe", "Explorer.EXE", "taskmgr.exe"];
+        pub const GAME: &str = "game.exe";
+        pub const KEY: &str = "program";
+    }
+    use names::*;
+
     /// Where a test keeps its settings.
     fn settings_file(folder: &TestFolder) -> PathBuf {
         folder.0.join("settings.json")
@@ -285,7 +381,7 @@ mod tests {
             chase_apps: ChaseApps::Always,
             hostile_apps: vec![HostileApp {
                 name: "Example".to_owned(),
-                bundle_id: "com.example.game".to_owned(),
+                bundle_id: GAME.to_owned(),
                 enabled: false,
             }],
             pet_picture: Some("pet-1.gif".to_owned()),
@@ -360,25 +456,26 @@ mod tests {
     #[test]
     fn only_listed_apps_that_are_switched_on_are_hostile() {
         let mut settings = Settings::default();
-        assert!(settings.is_hostile("com.hnc.Discord"));
-        assert!(settings.is_hostile("com.valvesoftware.steam"));
+        assert!(settings.is_hostile(DISCORD));
+        assert!(settings.is_hostile(STEAM));
         // Upper and lower case don't matter.
-        assert!(settings.is_hostile("COM.HNC.DISCORD"));
+        assert!(settings.is_hostile(&DISCORD.to_uppercase()));
         // Browsers and anything else unlisted are left alone, including apps
         // whose ID merely starts the same.
-        assert!(!settings.is_hostile("com.apple.Safari"));
-        assert!(!settings.is_hostile("com.google.Chrome"));
-        assert!(!settings.is_hostile("com.hnc.Discord.helper"));
+        for browser in BROWSERS {
+            assert!(!settings.is_hostile(browser));
+        }
+        assert!(!settings.is_hostile(LOOKALIKE));
         assert!(!settings.is_hostile(""));
 
         settings.hostile_apps[0].enabled = false;
-        assert!(!settings.is_hostile("com.hnc.Discord"));
+        assert!(!settings.is_hostile(DISCORD));
     }
 
     #[test]
     fn protected_apps_are_never_hostile_even_if_listed() {
         let mut settings = Settings::default();
-        for bundle_id in ["com.apple.finder", "com.apple.Finder", "com.apple.dock"] {
+        for bundle_id in PROTECTED {
             settings.hostile_apps.push(HostileApp {
                 name: "Oops".to_owned(),
                 bundle_id: bundle_id.to_owned(),
@@ -389,46 +486,57 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn steams_window_helper_leads_to_steam_and_nothing_else_does() {
+        assert_eq!(helped_program("steamwebhelper.exe"), Some("steam.exe"));
+        assert_eq!(helped_program("SteamWebHelper.EXE"), Some("steam.exe"));
+        // Games and anything else started from Steam lead nowhere.
+        for program in ["game.exe", "steam.exe", "Discord.exe", ""] {
+            assert_eq!(helped_program(program), None);
+        }
+    }
+
     #[test]
     fn hand_written_app_lists_are_understood() {
         let folder = TestFolder::new("hand-written-apps");
         let path = settings_file(&folder);
         // `enabled` is left out of the second app, so it counts as on.
-        fs::write(
-            &path,
-            r#"{
+        let text = format!(
+            r#"{{
                 "chase_apps": "always",
                 "hostile_apps": [
-                    { "name": "Discord", "bundle_id": "com.hnc.Discord", "enabled": false },
-                    { "name": "Game", "bundle_id": "com.example.game" }
+                    {{ "name": "Discord", "{KEY}": "{DISCORD}", "enabled": false }},
+                    {{ "name": "Game", "{KEY}": "{GAME}" }}
                 ]
-            }"#,
-        )
-        .unwrap();
+            }}"#
+        );
+        fs::write(&path, text).unwrap();
         let settings = Settings::load_or_create(&path);
         assert_eq!(settings.chase_apps, ChaseApps::Always);
-        assert!(!settings.is_hostile("com.hnc.Discord"));
-        assert!(settings.is_hostile("com.example.game"));
+        assert!(!settings.is_hostile(DISCORD));
+        assert!(settings.is_hostile(GAME));
     }
 
     #[test]
     fn apps_can_be_added_once_unless_protected() {
         let mut settings = Settings::default();
-        assert_eq!(settings.add_hostile_app("Game", "com.example.game"), Ok(()));
-        assert!(settings.is_hostile("com.example.game"));
+        let defaults = settings.hostile_apps.len();
+        assert_eq!(settings.add_hostile_app("Game", GAME), Ok(()));
+        assert!(settings.is_hostile(GAME));
         assert_eq!(
-            settings.add_hostile_app("Game again", "COM.EXAMPLE.GAME"),
+            settings.add_hostile_app("Game again", &GAME.to_uppercase()),
             Err(AddAppError::AlreadyListed)
         );
         assert_eq!(
-            settings.add_hostile_app("Discord", "com.hnc.Discord"),
+            settings.add_hostile_app("Discord", DISCORD),
             Err(AddAppError::AlreadyListed)
         );
         assert_eq!(
-            settings.add_hostile_app("Finder", "com.apple.finder"),
+            settings.add_hostile_app("Protected", PROTECTED[0]),
             Err(AddAppError::Protected)
         );
-        // 3 defaults plus the one game.
-        assert_eq!(settings.hostile_apps.len(), 4);
+        // The defaults plus the one game.
+        assert_eq!(settings.hostile_apps.len(), defaults + 1);
     }
 }

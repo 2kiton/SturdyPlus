@@ -68,7 +68,14 @@ impl Screen {
 
     /// The display's usable part, in points.
     pub fn area(self) -> Area {
-        let s = self.scale();
+        self.area_in(self)
+    }
+
+    /// The display's usable part, in the points of display `units`. A chase
+    /// to another display is worked out in the points of the one the pet is
+    /// on, so both ends of it are measured alike.
+    pub fn area_in(self, units: Screen) -> Area {
+        let s = units.scale();
         let work = self.work;
         Area {
             x: f64::from(work.left) / s,
@@ -76,6 +83,16 @@ impl Screen {
             y: -f64::from(work.bottom) / s,
             width: f64::from(work.right - work.left) / s,
             height: f64::from(work.bottom - work.top) / s,
+        }
+    }
+
+    /// The bottom-right pixel of the usable part: just above the clock and
+    /// the tray icons, on the main display. (The edges of a `RECT` are just
+    /// outside it, so 1 is taken off.)
+    pub fn bottom_right(self) -> POINT {
+        POINT {
+            x: self.work.right - 1,
+            y: self.work.bottom - 1,
         }
     }
 
@@ -127,8 +144,34 @@ mod tests {
     }
 
     #[test]
+    fn another_display_can_be_measured_in_this_ones_points() {
+        // A 100% display to the right of the 150% one.
+        let right = Screen {
+            work: RECT {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1040,
+            },
+            dpi: 96,
+        };
+        let area = right.area_in(SCREEN);
+        assert_eq!((area.x, area.width), (1280.0, 1280.0));
+        // Its corner converts back to the same pixel by this display's rule.
+        let corner = SCREEN.to_pixels(Point {
+            x: area.x,
+            y: area.y + area.height,
+        });
+        assert_eq!(corner, POINT { x: 1920, y: 0 });
+    }
+
+    #[test]
     fn converting_there_and_back_gives_the_same_pixel() {
-        for pixel in [POINT { x: 0, y: 0 }, POINT { x: 300, y: 900 }, POINT { x: -15, y: 6 }] {
+        for pixel in [
+            POINT { x: 0, y: 0 },
+            POINT { x: 300, y: 900 },
+            POINT { x: -15, y: 6 },
+        ] {
             assert_eq!(SCREEN.to_pixels(SCREEN.to_points(pixel)), pixel);
         }
     }

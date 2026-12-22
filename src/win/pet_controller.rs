@@ -5,8 +5,9 @@
 //!   -> `PetController` here -> `logic/pet.rs`
 //!   -> `redraw`, which moves the pet's window, speech bubble and sweat
 //!
-//! `app.rs` creates one of these and tells it what the timer is doing.
-//! Chasing apps comes in a later version.
+//! `app.rs` creates one of these, tells it what the timer is doing, and
+//! which app to chase. The chase itself is run from here: aiming at the
+//! app's window, and closing the app on arrival, using `app_watch.rs`.
 //!
 //! Windows can call back into the controller while it is calling Windows
 //! (see `pet_window.rs`), so it never keeps anything borrowed while it does.
@@ -22,6 +23,7 @@ use crate::logic::lines::{self, Mood};
 use crate::logic::pet::{PET_SIZE, Pet, Point, Pose};
 use crate::logic::sweat::Sweat;
 use crate::logic::timer::PhaseEnded;
+use crate::win::app_watch::{self, OtherApp};
 use crate::win::draw::Painter;
 use crate::win::pet_window::{MouseAction, PetEvent, PetWindow};
 use crate::win::screens::Screen;
@@ -37,6 +39,11 @@ const MOVING_INTERVAL: u32 = 15;
 const IDLE_INTERVAL: u32 = 250;
 /// How long the pet's "Break time!" announcement stays up.
 const ANNOUNCEMENT_TIME: Duration = Duration::from_secs(5);
+/// How often to check where the chased app's window is during a chase, in
+/// case the user moves it. Looking it up costs a little, so not every frame.
+const AIM_INTERVAL: Duration = Duration::from_millis(500);
+/// How long the pet gloats after closing an app.
+const CAUGHT_LINE_TIME: Duration = Duration::from_secs(3);
 
 pub struct PetController {
     pet: RefCell<Pet>,
@@ -58,6 +65,13 @@ pub struct PetController {
     grabbed_at: Cell<Point>,
     /// Dark Mode, kept here rather than looked up for every drawing.
     dark: Cell<bool>,
+    /// The app being chased, if any.
+    prey: RefCell<Option<OtherApp>>,
+    /// When to look for the prey's window again.
+    next_aim: Cell<Duration>,
+    /// The process number of the last app caught. It is left alone while it
+    /// closes, which can take a moment, rather than being chased again.
+    caught: Cell<Option<u32>>,
 }
 
 impl PetController {
@@ -85,6 +99,9 @@ impl PetController {
                 shown: Cell::new(None),
                 grabbed_at: Cell::new(Point { x: 0.0, y: 0.0 }),
                 dark: Cell::new(theme::apps_are_dark()),
+                prey: RefCell::new(None),
+                next_aim: Cell::new(Duration::ZERO),
+                caught: Cell::new(None),
             }
         })
     }
@@ -105,7 +122,14 @@ impl PetController {
         } else {
             self.window.stop_ticking();
             self.fast.set(None);
-            self.pet.borrow_mut().put_down(now);
+            {
+                let mut pet = self.pet.borrow_mut();
+                pet.put_down(now);
+                // A hidden pet can't chase. `app.rs` starts it again if
+                // needed once the pet is back.
+                pet.cancel_chase(now);
+            }
+            self.prey.replace(None);
             self.shown.set(None);
             self.sweat.borrow_mut().clear();
             self.window.hide();
@@ -127,6 +151,38 @@ impl PetController {
         self.redraw();
     }
 
+    /// Sets which app to chase, or `None` to call the chase off.
+    ///
+    /// Safe to call often: nothing changes if it is the same app as before.
+    /// Ignored while the pet is hidden.
+    pub fn hunt(&self, prey: Option<OtherApp>) {
+        let prey = prey.filter(|_| self.visible.get());
+        let pid = prey.as_ref().map(|app| app.pid);
+        let chasing = self.prey.borrow().as_ref().map(|app| app.pid);
+        if pid == chasing {
+            return;
+        }
+        if pid.is_some() && pid == self.caught.get() {
+            return; // Already closing. Give it a moment.
+        }
+        // The user moved on, so the next visit to that app counts again.
+        self.caught.set(None);
+
+        match prey {
+            Some(prey) => {
+                // A new chase, or a switch from one distracting app to another.
+                self.prey.replace(Some(prey));
+                self.aim();
+            }
+            None => {
+                self.prey.replace(None);
+                self.pet.borrow_mut().cancel_chase(clock::now());
+                self.follow_display();
+            }
+        }
+        self.redraw();
+    }
+
     // ----- Everything else -----
 
     fn handle(&self, event: PetEvent) {
@@ -144,9 +200,58 @@ impl PetController {
     /// Called repeatedly while the pet is visible.
     fn tick(&self) {
         let now = clock::now();
-        self.pet.borrow_mut().update(now);
+        let arrived = self.pet.borrow_mut().update(now);
         self.update_sweat(now);
+        if arrived {
+            self.catch_prey();
+        } else if now >= self.next_aim.get() {
+            self.aim(); // Does nothing when not chasing.
+        }
         self.redraw();
+    }
+
+    /// Points the pet at the prey's close button, starting a chase or
+    /// updating where it runs to. Does nothing if there is no prey.
+    fn aim(&self) {
+        // Looked up first, so nothing is borrowed while Windows is asked.
+        let Some(prey) = self.prey.borrow().clone() else {
+            return;
+        };
+        // If the app has no window on screen, the pet goes for the corner
+        // of the main display by the clock, where the app's tray icon is.
+        let target =
+            app_watch::close_button(&prey).unwrap_or_else(|| Screen::main().bottom_right());
+        // Both ends of the chase are measured in the points of the display
+        // the pet is on now (see `screens.rs`).
+        let screen = self.screen.get();
+        let area = Screen::at(target.x, target.y).area_in(screen);
+        let now = clock::now();
+        self.pet
+            .borrow_mut()
+            .chase(screen.to_points(target), area, now);
+        self.next_aim.set(now + AIM_INTERVAL);
+    }
+
+    /// The pet reached the prey: close the app.
+    fn catch_prey(&self) {
+        let Some(prey) = self.prey.take() else {
+            return;
+        };
+        app_watch::quit(&prey);
+        self.caught.set(Some(prey.pid));
+        self.pet
+            .borrow_mut()
+            .say(lines::CAUGHT, CAUGHT_LINE_TIME, clock::now());
+        self.follow_display();
+    }
+
+    /// After a chase, the pet may have run onto another display. From then
+    /// on it is measured in that display's points, and drawn at its scale.
+    fn follow_display(&self) {
+        let middle = self.screen.get().to_pixels(self.middle());
+        if Screen::at(middle.x, middle.y) != self.screen.get() {
+            self.screens_changed();
+        }
     }
 
     /// A display was added, removed or resized: find which one the pet is
@@ -162,6 +267,9 @@ impl PetController {
         let corner = new.to_points(old.to_pixels(corner));
         self.screen.set(new);
         self.pet.borrow_mut().relocate(corner, new.area());
+        // The chased window may be on another display now, and the target
+        // must be measured afresh.
+        self.aim();
         // Windows may have moved the windows itself, so place them again even
         // if the pet hasn't moved.
         self.shown.set(None);

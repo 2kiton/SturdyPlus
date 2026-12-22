@@ -8,6 +8,7 @@
 
 mod accessibility;
 mod app;
+mod app_watch;
 mod clock;
 mod draw;
 mod files;

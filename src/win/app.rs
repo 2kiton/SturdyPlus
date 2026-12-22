@@ -7,7 +7,8 @@
 //!   -> `refresh`, which updates the window, tray icon and pet to match.
 //!
 //! The pet lives in `pet_controller.rs`. This file tells it what the timer
-//! is doing, and whether it should be out.
+//! is doing, whether it should be out, and when to chase the app in front
+//! (`update_hunt`).
 //!
 //! Time spent focusing goes from the timer to the focus log, which is saved
 //! about once a minute and whenever focusing stops (`record_focus`).
@@ -28,13 +29,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::logic::focus_log::FocusLog;
 use crate::logic::lines::Mood;
-use crate::logic::settings::Settings;
+use crate::logic::settings::{ChaseApps, Settings};
 use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
 use crate::win::draw::Painter;
 use crate::win::pet_controller::PetController;
 use crate::win::timer_window::{self, TimerWindow, View};
 use crate::win::tray::{Shown, Tray};
-use crate::win::{clock, files, sound};
+use crate::win::{app_watch, clock, files, sound};
 
 /// Milliseconds between updates of the countdown. Shorter than a second so
 /// the display never visibly skips a number.
@@ -136,11 +137,17 @@ pub fn run() {
     APP.with(|cell| {
         let _ = cell.set(app);
     });
+    app_watch::on_front_app_changed(front_app_changed);
     with_app(|app| {
         app.refresh(clock::now());
         app.window.show();
     });
     message_loop(window);
+}
+
+/// The user switched to another app, which might be a distracting one.
+fn front_app_changed() {
+    with_app(App::update_hunt);
 }
 
 /// Hands each message from Windows to the window it's for, until `Quit`.
@@ -277,6 +284,8 @@ impl App {
         self.pet.set_visible(pet_visible);
         self.window.update(view);
         self.tray.update(shown);
+        // Starting or pausing the timer can change whether the pet may chase.
+        self.update_hunt();
 
         // Only keep updating while there is a countdown to show.
         if !running {
@@ -289,6 +298,21 @@ impl App {
                 self.ticker.set(Some(id));
             }
         }
+    }
+
+    /// Sends the pet after the app in front if it is on the hostile list
+    /// and chasing is allowed right now. Otherwise calls any chase off.
+    fn update_hunt(&self) {
+        let allowed = match self.settings.chase_apps {
+            ChaseApps::Always => true,
+            ChaseApps::DuringFocus => {
+                let timer = self.timer.borrow();
+                timer.phase() == Phase::Focus && timer.is_running()
+            }
+        };
+        let prey = app_watch::front_app()
+            .filter(|app| allowed && self.settings.is_hostile(&app.program));
+        self.pet.hunt(prey);
     }
 
     fn stop_ticker(&self) {
@@ -319,15 +343,12 @@ fn mood(timer: &PomodoroTimer) -> Mood {
     }
 }
 
-/// Reads the user's settings from their file.
-///
-/// Unlike on the Mac, a missing file isn't created yet. The Windows version
-/// has no Settings window so far, and its list of apps to close will be
-/// different, so it waits until it knows what to write.
+/// Reads the user's settings from their file, creating it the first time.
+/// Until Windows has a Settings window, the file is how to change them.
 fn load_settings() -> Settings {
     match files::settings_path() {
-        Some(path) if path.exists() => Settings::load_or_create(&path),
-        _ => Settings::default(),
+        Some(path) => Settings::load_or_create(&path),
+        None => Settings::default(),
     }
 }
 
