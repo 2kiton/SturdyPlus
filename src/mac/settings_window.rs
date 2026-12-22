@@ -185,7 +185,7 @@ define_class!(
             let menu = NSMenu::new(mtm);
             if offered.is_empty() {
                 // With no action, macOS greys the item out.
-                menu.addItem(&menu_item("No other apps are open", None, self, 0, mtm));
+                menu.addItem(&menu_item(form::NO_OTHER_APPS, None, self, 0, mtm));
             }
             for (index, app) in offered.iter().enumerate() {
                 let action = Some(sel!(addRunningApp:));
@@ -193,7 +193,7 @@ define_class!(
             }
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             let choose = Some(sel!(chooseAppFile:));
-            menu.addItem(&menu_item("Choose from Applications…", choose, self, 0, mtm));
+            menu.addItem(&menu_item(form::CHOOSE_APP_FILE, choose, self, 0, mtm));
             self.ivars().offered.replace(offered);
 
             // Drop the menu down from just under the button.
@@ -339,7 +339,7 @@ impl SettingsWindow {
         // SAFETY: `showAddMenu:` is defined above.
         let add_button = unsafe {
             PillButton::new(
-                "Add App…",
+                form::ADD_APP,
                 ButtonStyle::Outlined,
                 sel!(showAddMenu:),
                 target,
@@ -468,7 +468,7 @@ impl SettingsWindow {
                 (
                     Toggle::new(&app.name, sel!(toggleApp:), target, mtm),
                     PillButton::new(
-                        "Remove",
+                        form::REMOVE,
                         ButtonStyle::Outlined,
                         sel!(removeApp:),
                         target,
@@ -569,16 +569,14 @@ impl SettingsWindow {
                 self.change(|_| {}); // Already added above; just pass it on.
                 self.rebuild_app_list();
             }
-            Err(AddAppError::Protected) => app_picker::show_problem(
-                &format!("The pet won't chase {}", app.name),
-                "It is part of macOS, and closing it could break your desktop.",
-                self.mtm(),
-            ),
-            Err(AddAppError::AlreadyListed) => app_picker::show_problem(
-                &format!("{} is already on the list", app.name),
-                "Its switch turns chasing it on and off.",
-                self.mtm(),
-            ),
+            Err(AddAppError::Protected) => {
+                let (title, why) = form::protected_problem(&app.name);
+                app_picker::show_problem(&title, why, self.mtm());
+            }
+            Err(AddAppError::AlreadyListed) => {
+                let (title, why) = form::already_listed_problem(&app.name);
+                app_picker::show_problem(&title, why, self.mtm());
+            }
         }
     }
 

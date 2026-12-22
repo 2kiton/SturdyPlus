@@ -53,6 +53,7 @@ features = [
     "Win32_Graphics_Gdi",             # The older drawing system that windows still use.
     "Win32_Graphics_Imaging",         # Reading the pet's picture.
     "Win32_Media_Audio",              # Sounds.
+    "Win32_Storage_FileSystem",       # Reading a program's name from its file.
     "Win32_System_Com",               # Windows' system for sharing objects between parts of Windows.
     "Win32_System_Diagnostics_ToolHelp", # Finding which program started another.
     "Win32_System_LibraryLoader",
@@ -66,7 +67,8 @@ features = [
     "Win32_UI_Controls",              # Owner-drawn buttons.
     "Win32_UI_HiDpi",                 # Sharp drawing on high-resolution screens.
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",                 # The icon in the notification area.
+    "Win32_UI_Shell",                 # The icon in the notification area, and choosing a file.
+    "Win32_UI_Shell_Common",          # The file types offered when choosing a file.
     "Win32_UI_WindowsAndMessaging",   # Windows, menus and messages.
 ]
 

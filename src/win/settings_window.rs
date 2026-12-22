@@ -1,16 +1,18 @@
-//! The Settings window on Windows: timer lengths, sound, and the pet. The
-//! Windows twin of `mac/settings_window.rs`, laid out the same, with the
-//! wording and limits from `logic/settings_form.rs`.
+//! The Settings window on Windows: timer lengths, sound, the pet, and the
+//! list of apps it chases. The Windows twin of `mac/settings_window.rs`,
+//! with the wording and limits from `logic/settings_form.rs`.
 //!
 //! Every change counts as soon as it is made, as on the Mac, so there is no
 //! Save button. This file keeps its own copy of the settings. After each
 //! change it hands the whole copy to `app.rs`, which saves it to the file
 //! and puts it into effect.
 //!
-//! The words and cards are painted onto the window itself (with `page.rs`).
-//! What can be changed is a real control, drawn by `controls.rs`, except
-//! the number boxes: those are Windows' own text boxes, so typing,
-//! selecting and pasting work as usual. Closing the window only hides it.
+//! `settings_page.rs` works out where everything goes and paints the words
+//! and cards. What can be changed is a real control, drawn by `controls.rs`,
+//! except the number boxes: those are Windows' own text boxes, so typing,
+//! selecting and pasting work as usual. If the screen is too short for the
+//! page, it scrolls (`scroller.rs`). Adding apps uses `app_picker.rs`.
+//! Closing the window only hides it.
 //!
 //! Windows can call back into this window during many of its own calls (for
 //! example, changing a text box's words reports the change straight away),
@@ -20,7 +22,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, HBRUSH, HDC, HFONT,
     InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
@@ -29,96 +30,80 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_DOWN, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BN_CLICKED, BN_DOUBLECLICKED, BN_KILLFOCUS, BN_SETFOCUS, BS_NOTIFY,
-    BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_CENTER,
-    ES_NUMBER, GWLP_USERDATA, GetClientRect, GetDlgCtrlID, GetParent, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, IDC_ARROW, IDCANCEL, IDOK, IsIconic, LoadCursorW,
-    MF_CHECKED, MF_STRING, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu, UIS_SET,
-    UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_UPDATEUISTATE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP,
+    BS_OWNERDRAW, BeginDeferWindowPos, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyMenu, DestroyWindow, EN_CHANGE,
+    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_CENTER, ES_NUMBER, EndDeferWindowPos,
+    GWLP_USERDATA, GetClientRect, GetDlgCtrlID, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, IDC_ARROW, IDCANCEL, IDOK, IsIconic, LoadCursorW, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, RegisterClassExW, SPI_GETWHEELSCROLLLINES, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
+    TrackPopupMenu, UIS_SET, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTINGCHANGE, WM_UPDATEUISTATE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::logic::settings::Settings;
+use crate::logic::settings::{AddAppError, Settings, is_protected};
 use crate::logic::settings_form::{
-    self as form, CHASE_CHOICES, NUMBERS, RowText, number_mut, position_of, shown_number,
+    self as form, CHASE_CHOICES, NUMBERS, number_mut, position_of, shown_number,
 };
 use crate::win::accessibility::{self, Role};
 use crate::win::app;
-use crate::win::controls::{
-    self, ButtonLook, FOCUS_ROOM, MENU_ARROW_ROOM, MENU_BUTTON_PADDING, SWITCH_SIZE, child,
-    place_at, press_reliably, redraw, set_text,
-};
-use crate::win::draw::{self, Align, Canvas, Font, Painter, Typeface};
-use crate::win::page::{
-    self, CARD_INSET, Card, HEADING_FONT, NOTE_FONT, PAGE_PADDING, ROW_TITLE_FONT,
-    SUBTITLE_FONT, TITLE_FONT,
+use crate::win::app_picker::{self, Candidate};
+use crate::win::controls::{self, ButtonLook, FOCUS_ROOM, child, press_reliably, redraw, set_text};
+use crate::win::draw;
+use crate::win::draw::Painter;
+use crate::win::scroller::{BAR_GAP, BAR_WIDTH, BAR_ZONE, Scroller};
+use crate::win::settings_page::{
+    self, AppControls, FIELD_FONT, Layout, NumberControls, PAGE_WIDTH, Parts, SMALL_BUTTON_FONT,
+    Switch,
 };
 use crate::win::theme::{self, Colour};
 
 /// The name Windows knows this kind of window by.
 const CLASS_NAME: PCWSTR = w!("SturdyPlusSettings");
 
-// Sizes are in DIPs (1/96 inch), matching the Mac's points.
-const CARD_WIDTH: f32 = 420.0;
-const WINDOW_WIDTH: f32 = CARD_WIDTH + 2.0 * PAGE_PADDING;
-/// Space above the heading. Less than the sides, as the title bar is
-/// already above it.
-const TOP_PADDING: f32 = 16.0;
-/// Space above and below the words in a row of a card.
-const ROW_PADDING: f32 = 10.0;
-/// The widest a note under a row's title gets before wrapping.
-const NOTE_WIDTH: f32 = 230.0;
-/// The least space between a row's words and its controls.
-const WORDS_GAP: f32 = 12.0;
-/// Space between one section's card and the next section's title.
-const SECTION_SPACING: f32 = 22.0;
-/// Space between a section's title and its card.
-const HEADING_GAP: f32 = 8.0;
-
-/// The parts of a number row: [−] [ 25 ] [+] minutes
-const STEP_SIZE: f32 = 26.0;
-const FIELD_WIDTH: f32 = 48.0;
-const FIELD_HEIGHT: f32 = 26.0;
-const PART_GAP: f32 = 4.0;
-const UNIT_GAP: f32 = 10.0;
-/// The width of the word after a number box ("minutes"), so the boxes line
-/// up, as on the Mac.
-const UNIT_WIDTH: f32 = 92.0;
-const NUMBER_ROW_WIDTH: f32 =
-    STEP_SIZE + PART_GAP + FIELD_WIDTH + PART_GAP + STEP_SIZE + UNIT_GAP + UNIT_WIDTH;
-/// How round a number box's corners are.
-const FIELD_RADIUS: f32 = 7.0;
+/// The window is never taller than the screen less this much, in DIPs, as
+/// on the Mac. If the page doesn't fit, it scrolls.
+const SCREEN_MARGIN: f32 = 80.0;
+/// At least this much of the page always shows.
+const SMALLEST_VIEW: f32 = 200.0;
+/// How far one line of the mouse wheel scrolls.
+const WHEEL_LINE: f32 = 16.0;
+/// Space kept above and below a control that Tab scrolls into view.
+const FOCUS_MARGIN: f32 = 12.0;
 /// The most digits a number box takes: enough for 1440, a whole day.
 const FIELD_DIGITS: usize = 4;
 
-const MENU_HEIGHT: f32 = 26.0;
-
-/// The number boxes' text, and the words on the menu button.
-const FIELD_FONT: Font = Font {
-    face: Typeface::Text,
-    size: 13.0,
-    weight: draw::MEDIUM,
-    spacing: 0.0,
-};
-
 /// Each control's number, which Windows passes back with its messages. The
-/// number rows add their position in `NUMBERS`.
+/// number rows add their position in `NUMBERS`, and the app rows their
+/// position in the list.
 const ID_MINUS: u16 = 100;
 const ID_FIELD: u16 = 110;
 const ID_PLUS: u16 = 120;
+const ID_SWITCH: u16 = 200;
 const ID_CHASE: u16 = 210;
+const ID_ADD: u16 = 220;
+const ID_APP_SWITCH: u16 = 1000;
+const ID_APP_REMOVE: u16 = 3000;
+/// The most apps the list has controls for, so their numbers don't run
+/// into each other.
+const MOST_APPS: usize = 2000;
 /// What Windows sends when Enter or Escape is pressed.
 const ID_ENTER: u16 = IDOK.0 as u16;
 const ID_ESCAPE: u16 = IDCANCEL.0 as u16;
+/// The last item in the "Add App…" menu. The open apps are numbered from 1.
+const MENU_CHOOSE_FILE: usize = 10_000;
 
 /// The style of the window: a title bar with a close button, but no
 /// resizing, as on the Mac. `WS_CLIPCHILDREN` stops the page being painted
@@ -126,135 +111,37 @@ const ID_ESCAPE: u16 = IDCANCEL.0 as u16;
 const WINDOW_STYLE_FLAGS: WINDOW_STYLE =
     WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
 
-/// The on/off switches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Switch {
-    AutoStart,
-    Sound,
-    ShowPet,
-}
-
-impl Switch {
-    const ALL: [Self; 3] = [Self::AutoStart, Self::Sound, Self::ShowPet];
-
-    fn id(self) -> u16 {
-        200 + self as u16
-    }
-
-    fn with_id(id: u16) -> Option<Self> {
-        Self::ALL.into_iter().find(|switch| switch.id() == id)
-    }
-
-    fn is_on(self, settings: &Settings) -> bool {
-        match self {
-            Self::AutoStart => settings.auto_start,
-            Self::Sound => settings.sound,
-            Self::ShowPet => settings.show_pet,
-        }
-    }
-
-    fn set(self, settings: &mut Settings, on: bool) {
-        match self {
-            Self::AutoStart => settings.auto_start = on,
-            Self::Sound => settings.sound = on,
-            Self::ShowPet => settings.show_pet = on,
-        }
-    }
-
-    fn text(self) -> RowText {
-        match self {
-            Self::AutoStart => form::AUTO_START,
-            Self::Sound => form::SOUND,
-            Self::ShowPet => form::SHOW_PET,
-        }
-    }
-
-    /// What a screen reader calls it.
-    fn name(self) -> &'static str {
-        match self {
-            Self::AutoStart => form::AUTO_START_SWITCH,
-            Self::Sound => form::SOUND_SWITCH,
-            Self::ShowPet => form::SHOW_PET.title,
-        }
-    }
-}
-
-/// What a row of a card holds on its right.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowKind {
-    /// A number box, by its position in `NUMBERS`.
-    Number(usize),
-    Switch(Switch),
-    /// The "Chase apps" menu.
-    Chase,
-}
-
-/// The sections, top to bottom: their title and their rows.
-const SECTIONS: [(&str, &[RowKind]); 2] = [
-    (
-        form::TIMER_HEADING,
-        &[
-            RowKind::Number(0),
-            RowKind::Number(1),
-            RowKind::Number(2),
-            RowKind::Number(3),
-            RowKind::Switch(Switch::AutoStart),
-            RowKind::Switch(Switch::Sound),
-        ],
-    ),
-    (
-        form::PET_HEADING,
-        &[RowKind::Switch(Switch::ShowPet), RowKind::Chase],
-    ),
-];
-
-/// One number row's controls.
-struct NumberControls {
-    minus: HWND,
-    field: HWND,
-    plus: HWND,
-}
-
-/// The controls inside the window.
+/// The controls that are always there.
 struct Controls {
     numbers: Vec<NumberControls>,
     /// In the order of `Switch::ALL`.
     switches: Vec<HWND>,
     chase: HWND,
+    add: HWND,
 }
 
-/// Words painted onto the page.
-#[derive(Clone, Debug)]
-struct Words {
-    text: &'static str,
-    font: Font,
-    colour: Colour,
-    area: D2D_RECT_F,
-    /// Whether it wraps onto more lines, starting at the top. Otherwise it
-    /// is one line, centred up and down.
-    wraps: bool,
-}
-
-/// Where everything goes, in DIPs from the top left of the window's inside.
-/// Worked out by `fit` and used to paint the page.
-#[derive(Clone, Debug, Default)]
-struct Layout {
-    words: Vec<Words>,
-    headings: Vec<(&'static str, D2D_RECT_F)>,
-    cards: Vec<Card>,
-    /// The box drawn around each number's text box.
-    fields: Vec<D2D_RECT_F>,
-    /// Where each control goes, without its room for the focus ring.
-    controls: Vec<(HWND, D2D_RECT_F)>,
-    height: f32,
+/// Where to put the window when it is sized.
+#[derive(Clone, Copy, Debug)]
+enum Placement {
+    /// In the middle of its screen.
+    Centre,
+    /// Where Windows suggests, after moving to a screen with another scale.
+    Suggested(RECT),
+    /// Where it is, keeping its top edge in place, as on the Mac.
+    KeepTop,
 }
 
 pub struct SettingsWindow {
     hwnd: Cell<HWND>,
     controls: OnceCell<Controls>,
+    /// The rows of the app list. Made again whenever the list changes.
+    apps: RefCell<Vec<AppControls>>,
     painter: Rc<Painter>,
     settings: RefCell<Settings>,
     layout: RefCell<Layout>,
+    scroller: Cell<Scroller>,
+    /// While the scroll bar is being dragged: where on it it was grabbed.
+    dragging: Cell<Option<f32>>,
     /// Whether it's drawn in Dark Mode.
     dark: Cell<bool>,
     /// The number boxes' background colour and font, for Windows' own text
@@ -278,9 +165,12 @@ impl SettingsWindow {
         let this = Rc::new(Self {
             hwnd: Cell::new(HWND::default()),
             controls: OnceCell::new(),
+            apps: RefCell::new(Vec::new()),
             painter,
             settings: RefCell::new(settings),
             layout: RefCell::new(Layout::default()),
+            scroller: Cell::new(Scroller::default()),
+            dragging: Cell::new(None),
             dark: Cell::new(false),
             field_brush: Cell::new(HBRUSH::default()),
             field_font: Cell::new(HFONT::default()),
@@ -322,6 +212,7 @@ impl SettingsWindow {
             let _ = this.controls.set(make_controls(hwnd, instance));
         }
         this.describe_controls();
+        this.make_app_rows();
         // Hide the keyboard focus ring until the keyboard is used, as dialog
         // boxes do. (Tab brings it back.)
         let hide_focus = (UISF_HIDEFOCUS << 16) | UIS_SET;
@@ -334,7 +225,7 @@ impl SettingsWindow {
                 None,
             );
         }
-        this.fit(None);
+        this.fit(Placement::Centre);
         this.apply_theme();
         this
     }
@@ -361,7 +252,8 @@ impl SettingsWindow {
 
     // ----- Building the window -----
 
-    /// Tells screen readers what each control is and what it is called.
+    /// Tells screen readers what each of the fixed controls is and what it
+    /// is called. (The app rows are described in `make_app_rows`.)
     fn describe_controls(&self) {
         let Some(controls) = self.controls.get() else {
             return;
@@ -378,6 +270,114 @@ impl SettingsWindow {
         }
         accessibility::set_role(controls.chase, Role::MenuButton);
         accessibility::set_description(controls.chase, Some(form::CHASE_APPS.note));
+        accessibility::set_role(controls.add, Role::Button);
+    }
+
+    /// Makes a Remove button and a switch for each app on the list, in
+    /// place of the old ones, and lays the page out again to fit them.
+    fn rebuild_app_list(&self) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        // Which row had keyboard focus, to give it back to the same place.
+        // While another app is in front (say, a screen reader pressed the
+        // button), nothing here has focus, but the window remembers which
+        // control to give it back to (see WM_ACTIVATE), so use that.
+        // SAFETY: a plain call.
+        let active_focus = unsafe { GetFocus() };
+        let active = !active_focus.is_invalid();
+        let focus = if active {
+            active_focus
+        } else {
+            self.last_focus.get()
+        };
+        let old = self.apps.take();
+        let focused = old
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.remove == focus || row.switch == focus)
+            .map(|(index, row)| (index, row.switch == focus));
+        // SAFETY: plain calls on our own controls. Focus is moved off a row
+        // before it goes, so Windows doesn't lose track of it.
+        unsafe {
+            if focused.is_some() && active {
+                let _ = SetFocus(Some(controls.add));
+            }
+            for row in &old {
+                let _ = DestroyWindow(row.remove);
+                let _ = DestroyWindow(row.switch);
+            }
+        }
+        self.make_app_rows();
+        self.fit(Placement::KeepTop);
+        self.redraw_all();
+
+        if let Some((index, was_switch)) = focused {
+            let target = {
+                let apps = self.apps.borrow();
+                let row = apps.get(index).or(apps.last());
+                row.map_or(controls.add, |row| if was_switch { row.switch } else { row.remove })
+            };
+            if active {
+                // SAFETY: a plain call on one of our own controls.
+                let _ = unsafe { SetFocus(Some(target)) };
+            } else {
+                // It gets focus when the window comes back to the front.
+                self.last_focus.set(target);
+            }
+        }
+    }
+
+    /// Makes the app rows' controls, for `rebuild_app_list`.
+    fn make_app_rows(&self) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        let hwnd = self.hwnd.get();
+        let apps = self.settings.borrow().hostile_apps.clone();
+        let style = WINDOW_STYLE((BS_OWNERDRAW | BS_NOTIFY) as u32) | WS_TABSTOP;
+        let mut rows = Vec::new();
+        // Tab goes through controls in the order Windows keeps them, so each
+        // new one is put after the one before it: after the "Chase apps"
+        // menu and before "Add App…".
+        let mut previous = controls.chase;
+        // SAFETY: plain calls making our own controls, each subclassed once.
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            for (index, app) in apps.iter().enumerate().take(MOST_APPS) {
+                let index = index as u16;
+                // The button only says "Remove"; this says which app.
+                let remove = child(
+                    hwnd,
+                    instance,
+                    w!("BUTTON"),
+                    &format!("{} {}", form::REMOVE, app.name),
+                    style,
+                    ID_APP_REMOVE + index,
+                );
+                let switch = child(hwnd, instance, w!("BUTTON"), &app.name, style, ID_APP_SWITCH + index);
+                for control in [remove, switch] {
+                    press_reliably(control);
+                    let _ = SetWindowPos(
+                        control,
+                        Some(previous),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    previous = control;
+                }
+                accessibility::set_role(remove, Role::Button);
+                accessibility::set_role(switch, Role::Switch);
+                accessibility::set_description(switch, Some(&app.bundle_id));
+                rows.push(AppControls { remove, switch });
+            }
+        }
+        self.apps.replace(rows);
+        let settings = self.settings.borrow().clone();
+        self.show_switches_and_menu(&settings);
     }
 
     /// Makes every control show the current settings.
@@ -397,8 +397,21 @@ impl SettingsWindow {
         };
         // SAFETY: a plain call.
         let focus = unsafe { GetFocus() };
-        for (switch, &control) in Switch::ALL.iter().zip(&controls.switches) {
-            accessibility::set_switch_state(control, switch.is_on(settings), control == focus);
+        let mut switches: Vec<(HWND, bool)> = Switch::ALL
+            .iter()
+            .zip(&controls.switches)
+            .map(|(switch, &control)| (control, switch.is_on(settings)))
+            .collect();
+        // Copied out, so nothing is borrowed while Windows is called.
+        let app_switches: Vec<HWND> = self.apps.borrow().iter().map(|row| row.switch).collect();
+        switches.extend(
+            app_switches
+                .into_iter()
+                .zip(&settings.hostile_apps)
+                .map(|(control, app)| (control, app.enabled)),
+        );
+        for (control, on) in switches {
+            accessibility::set_switch_state(control, on, control == focus);
             redraw(control);
         }
         let chosen = position_of(&CHASE_CHOICES, &settings.chase_apps);
@@ -448,11 +461,15 @@ impl SettingsWindow {
         }
     }
 
-    /// Works out where everything goes, places the controls and sizes the
-    /// window for the screen's scale. `suggested` is where Windows wants
-    /// the window after it moves to a screen with another scale; otherwise
-    /// it's centred on its screen.
-    fn fit(&self, suggested: Option<RECT>) {
+    /// The screen's scale: 1 at normal size, 1.5 at 150%, and so on.
+    fn scale(&self) -> f32 {
+        self.dpi.get() as f32 / 96.0
+    }
+
+    /// Works out where everything goes, places the controls, and sizes the
+    /// window for the screen's scale: as tall as the page, unless the screen
+    /// is too short, in which case the page scrolls.
+    fn fit(&self, placement: Placement) {
         let hwnd = self.hwnd.get();
         let Some(controls) = self.controls.get() else {
             return;
@@ -460,23 +477,21 @@ impl SettingsWindow {
         // SAFETY: a plain call on our own window.
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         self.dpi.set(dpi);
-        let scale = dpi as f32 / 96.0;
+        let scale = self.scale();
         let px = |dips: f32| (dips * scale).round() as i32;
 
-        let layout = lay_out(&self.painter, controls);
-        // Each control gets room around it for its focus ring. The text
-        // boxes are placed inside the boxes drawn for them instead.
-        for (control, area) in &layout.controls {
-            let room = if controls.numbers.iter().any(|n| n.field == *control) {
-                0.0
-            } else {
-                FOCUS_ROOM
+        let layout = {
+            let apps = self.apps.borrow();
+            let parts = Parts {
+                numbers: &controls.numbers,
+                switches: &controls.switches,
+                chase: controls.chase,
+                apps: &apps,
+                add: controls.add,
             };
-            let (left, top) = (px(area.left - room), px(area.top - room));
-            let (right, bottom) = (px(area.right + room), px(area.bottom + room));
-            place_at(*control, left, top, right - left, bottom - top);
-        }
-        let height = layout.height;
+            settings_page::lay_out(&self.painter, &parts, &self.settings.borrow())
+        };
+        let page_height = layout.height;
         self.layout.replace(layout);
 
         // The number boxes' font, at this scale.
@@ -499,15 +514,18 @@ impl SettingsWindow {
             let _ = unsafe { DeleteObject(old.into()) };
         }
 
-        // The window: the contents' size plus the title bar and border.
-        let mut frame = RECT {
-            left: 0,
-            top: 0,
-            right: px(WINDOW_WIDTH),
-            bottom: px(height),
-        };
         // SAFETY: plain calls on our own window, with valid pointers.
         unsafe {
+            // The room on the screen, leaving out the taskbar.
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let _ = GetMonitorInfoW(monitor, &mut info);
+            let work = info.rcWork;
+            // The title bar and border, to leave room for them.
+            let mut frame = RECT::default();
             let _ = AdjustWindowRectExForDpi(
                 &mut frame,
                 WINDOW_STYLE_FLAGS,
@@ -515,40 +533,176 @@ impl SettingsWindow {
                 WINDOW_EX_STYLE::default(),
                 dpi,
             );
-            let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-            let (x, y) = match suggested {
-                Some(rect) => (rect.left, rect.top),
-                None => {
-                    // The middle of the screen, leaving out the taskbar, but
-                    // never with the title bar off the top.
-                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut info = MONITORINFO {
-                        cbSize: size_of::<MONITORINFO>() as u32,
-                        ..Default::default()
-                    };
-                    let _ = GetMonitorInfoW(monitor, &mut info);
-                    let area = info.rcWork;
-                    (
-                        area.left + (area.right - area.left - width) / 2,
-                        (area.top + (area.bottom - area.top - height) / 2).max(area.top),
-                    )
+            let border_height = frame.bottom - frame.top;
+            let room = work.bottom - work.top - border_height - px(SCREEN_MARGIN);
+            let view = px(page_height).min(room.max(px(SMALLEST_VIEW)));
+
+            let mut scroller = self.scroller.get();
+            scroller.set_sizes(page_height, view as f32 / scale);
+            self.scroller.set(scroller);
+            self.place_controls();
+
+            let width = px(PAGE_WIDTH) + frame.right - frame.left;
+            let height = view + border_height;
+            let (x, y) = match placement {
+                Placement::Suggested(rect) => (rect.left, rect.top),
+                Placement::Centre => (
+                    work.left + (work.right - work.left - width) / 2,
+                    work.top + (work.bottom - work.top - height) / 2,
+                ),
+                Placement::KeepTop => {
+                    let mut now = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut now);
+                    (now.left, now.top)
                 }
             };
+            // Never with its bottom below the screen's, nor its title bar
+            // above the top.
+            let y = y.min(work.bottom - height).max(work.top);
             let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 
+    /// Moves every control to where the page puts it, given how far it is
+    /// scrolled. Each control gets room around it for its focus ring; the
+    /// text boxes sit inside the boxes drawn for them instead.
+    fn place_controls(&self) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        let scale = self.scale();
+        let px = |dips: f32| (dips * scale).round() as i32;
+        let offset = self.scroller.get().offset();
+        let placed = self.layout.borrow().controls.clone();
+        // SAFETY: plain calls on our own controls. Moving them all at once
+        // stops the page flickering while it scrolls.
+        unsafe {
+            let Ok(mut batch) = BeginDeferWindowPos(placed.len() as i32) else {
+                return;
+            };
+            for (control, area) in placed {
+                let room = if controls.numbers.iter().any(|n| n.field == control) {
+                    0.0
+                } else {
+                    FOCUS_ROOM
+                };
+                let (left, top) = (px(area.left - room), px(area.top - offset - room));
+                let (right, bottom) = (px(area.right + room), px(area.bottom - offset + room));
+                match DeferWindowPos(
+                    batch,
+                    control,
+                    None,
+                    left,
+                    top,
+                    right - left,
+                    bottom - top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) {
+                    Ok(next) => batch = next,
+                    Err(_) => return,
+                }
+            }
+            let _ = EndDeferWindowPos(batch);
+        }
+    }
+
     fn all_controls(&self) -> Vec<HWND> {
-        self.controls.get().map_or_else(Vec::new, |c| {
-            let mut all: Vec<HWND> = c
-                .numbers
-                .iter()
-                .flat_map(|n| [n.minus, n.field, n.plus])
-                .collect();
-            all.extend(&c.switches);
-            all.push(c.chase);
-            all
-        })
+        let Some(c) = self.controls.get() else {
+            return Vec::new();
+        };
+        let mut all: Vec<HWND> = c
+            .numbers
+            .iter()
+            .flat_map(|n| [n.minus, n.field, n.plus])
+            .collect();
+        all.extend(&c.switches);
+        all.push(c.chase);
+        all.extend(self.apps.borrow().iter().flat_map(|row| [row.remove, row.switch]));
+        all.push(c.add);
+        all
+    }
+
+    // ----- Scrolling -----
+
+    /// Scrolls down by `by` DIPs (up if negative).
+    fn scroll_by(&self, by: f32) {
+        let mut scroller = self.scroller.get();
+        if scroller.scroll_by(by) {
+            self.scroller.set(scroller);
+            self.scrolled();
+        }
+    }
+
+    fn scroll_to(&self, offset: f32) {
+        let mut scroller = self.scroller.get();
+        if scroller.scroll_to(offset) {
+            self.scroller.set(scroller);
+            self.scrolled();
+        }
+    }
+
+    /// Scrolls just enough to show `control`, such as one Tab moved to.
+    fn show_control(&self, control: HWND) {
+        let Some(area) = self.layout.borrow().area_of(control) else {
+            return;
+        };
+        let mut scroller = self.scroller.get();
+        if scroller.scroll_to_show(area.top - FOCUS_MARGIN, area.bottom + FOCUS_MARGIN) {
+            self.scroller.set(scroller);
+            self.scrolled();
+        }
+    }
+
+    fn scrolled(&self) {
+        self.place_controls();
+        // SAFETY: a plain call on our own window.
+        let _ = unsafe { InvalidateRect(Some(self.hwnd.get()), None, false) };
+    }
+
+    /// The mouse was pressed on the page (not on a control). On the scroll
+    /// bar, it grabs it; elsewhere along the bar's track, it moves a page.
+    fn mouse_down(&self, x: f32, y: f32) {
+        let scroller = self.scroller.get();
+        let Some((thumb_top, thumb_height)) = scroller.thumb() else {
+            return;
+        };
+        if x < PAGE_WIDTH - BAR_ZONE {
+            return;
+        }
+        // Clicking the track above or below the bar moves most of a window's
+        // height, keeping a little of what was showing in view.
+        let page = scroller.view() * 0.9;
+        if y < thumb_top {
+            self.scroll_by(-page);
+        } else if y > thumb_top + thumb_height {
+            self.scroll_by(page);
+        } else {
+            self.dragging.set(Some(y - thumb_top));
+            // SAFETY: a plain call on our own window: the mouse is followed
+            // even outside it until let go.
+            unsafe { SetCapture(self.hwnd.get()) };
+            self.redraw_bar();
+        }
+    }
+
+    fn mouse_moved(&self, y: f32) {
+        if let Some(grabbed_at) = self.dragging.get() {
+            let offset = self.scroller.get().offset_for_thumb(y - grabbed_at);
+            self.scroll_to(offset);
+        }
+    }
+
+    fn mouse_up(&self) {
+        if self.dragging.get().is_some() {
+            // SAFETY: a plain call. It sends WM_CAPTURECHANGED, which ends
+            // the drag (see `handle`).
+            let _ = unsafe { ReleaseCapture() };
+        }
+    }
+
+    fn redraw_bar(&self) {
+        // SAFETY: a plain call on our own window.
+        let _ = unsafe { InvalidateRect(Some(self.hwnd.get()), None, false) };
     }
 
     // ----- Changing the settings -----
@@ -605,15 +759,83 @@ impl SettingsWindow {
             // SAFETY: a plain call.
             && unsafe { GetFocus() } == parts.field
         {
-            // SAFETY: a plain message to our own control: select it all.
-            unsafe { SendMessageW(parts.field, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+            select_all(parts.field);
         }
     }
 
     fn flip(&self, switch: Switch) {
         self.change(|settings| switch.set(settings, !switch.is_on(settings)));
+        self.show_state();
+    }
+
+    /// The switch next to an app: chase it or not.
+    fn flip_app(&self, index: usize) {
+        self.change(|settings| {
+            if let Some(app) = settings.hostile_apps.get_mut(index) {
+                app.enabled = !app.enabled;
+            }
+        });
+        self.show_state();
+    }
+
+    fn remove_app(&self, index: usize) {
+        self.change(|settings| {
+            if index < settings.hostile_apps.len() {
+                settings.hostile_apps.remove(index);
+            }
+        });
+        self.rebuild_app_list();
+    }
+
+    /// Redraws the switches and menu for the settings now.
+    fn show_state(&self) {
         let settings = self.settings.borrow().clone();
         self.show_switches_and_menu(&settings);
+    }
+
+    /// Opens a menu under `button` with `items` (each one's number and
+    /// words, or `None` for a line between them), and returns the number of
+    /// the one picked, or 0 if none was.
+    fn pop_up_menu(&self, button: HWND, items: &[(usize, Option<&str>, bool, bool)]) -> usize {
+        let mut area = RECT::default();
+        // SAFETY: plain calls. The menu is destroyed before returning.
+        unsafe {
+            let _ = GetWindowRect(button, &mut area);
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            for &(id, words, checked, usable) in items {
+                match words {
+                    None => {
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                    Some(words) => {
+                        let mut flags = MF_STRING;
+                        if checked {
+                            flags |= MF_CHECKED;
+                        }
+                        if !usable {
+                            flags |= MF_GRAYED;
+                        }
+                        let _ = AppendMenuW(menu, flags, id, &HSTRING::from(words));
+                    }
+                }
+            }
+            // A menu only opens for the window in front, which this may not
+            // be if a screen reader pressed the button.
+            let _ = SetForegroundWindow(self.hwnd.get());
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                area.left,
+                area.bottom,
+                None,
+                self.hwnd.get(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            picked.0 as usize
+        }
     }
 
     /// Opens the "Chase apps" menu under its button, and uses the choice.
@@ -622,43 +844,72 @@ impl SettingsWindow {
             return;
         };
         let chosen = position_of(&CHASE_CHOICES, &self.settings.borrow().chase_apps);
-        let mut button = RECT::default();
-        // SAFETY: plain calls. The menu is destroyed before returning.
-        let picked = unsafe {
-            let _ = GetWindowRect(controls.chase, &mut button);
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            for (index, (title, _)) in CHASE_CHOICES.iter().enumerate() {
-                let flags = if index == chosen {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                };
-                // Menu items are numbered from 1, as 0 means nothing was
-                // picked.
-                let _ = AppendMenuW(menu, flags, index + 1, &HSTRING::from(*title));
-            }
-            // A menu only opens for the window in front, which this may
-            // not be if a screen reader pressed the button.
-            let _ = SetForegroundWindow(self.hwnd.get());
-            let picked = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-                button.left,
-                button.bottom,
-                None,
-                self.hwnd.get(),
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            picked.0 as usize
-        };
+        // Numbered from 1, as 0 means nothing was picked.
+        let items: Vec<_> = CHASE_CHOICES
+            .iter()
+            .enumerate()
+            .map(|(index, (title, _))| (index + 1, Some(*title), index == chosen, true))
+            .collect();
+        let picked = self.pop_up_menu(controls.chase, &items);
         if let Some((_, choice)) = picked.checked_sub(1).and_then(|i| CHASE_CHOICES.get(i)) {
             self.change(|settings| settings.chase_apps = *choice);
-            let settings = self.settings.borrow().clone();
-            self.show_switches_and_menu(&settings);
+            self.show_state();
         }
+    }
+
+    /// Opens a menu of the apps open now, plus a way to pick a program file.
+    fn show_add_menu(&self) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        let offered = {
+            let settings = self.settings.borrow().clone();
+            // Apps that are listed already, or protected, aren't offered.
+            app_picker::open_apps(|program| settings.is_listed(program) || is_protected(program))
+        };
+        let mut items: Vec<(usize, Option<&str>, bool, bool)> = Vec::new();
+        if offered.is_empty() {
+            items.push((0, Some(form::NO_OTHER_APPS), false, false));
+        }
+        items.extend(
+            offered
+                .iter()
+                .enumerate()
+                .map(|(index, app)| (index + 1, Some(app.name.as_str()), false, true)),
+        );
+        items.push((0, None, false, true));
+        items.push((MENU_CHOOSE_FILE, Some(form::CHOOSE_APP_FILE), false, true));
+        let picked = self.pop_up_menu(controls.add, &items);
+        if picked == MENU_CHOOSE_FILE {
+            if let Some(app) = app_picker::choose_program(self.hwnd.get()) {
+                self.add_app(app);
+            }
+        } else if let Some(app) = picked.checked_sub(1).and_then(|i| offered.get(i)) {
+            self.add_app(app.clone());
+        }
+    }
+
+    /// Adds an app to the list, or explains why it can't be.
+    fn add_app(&self, app: Candidate) {
+        let result = self
+            .settings
+            .borrow_mut()
+            .add_hostile_app(&app.name, &app.program);
+        let problem = match result {
+            Ok(()) => {
+                self.change(|_| {}); // Already added above; just pass it on.
+                self.rebuild_app_list();
+                // Show the new row.
+                let newest = self.apps.borrow().last().map(|row| row.switch);
+                if let Some(row) = newest {
+                    self.show_control(row);
+                }
+                return;
+            }
+            Err(AddAppError::Protected) => form::protected_problem(&app.name),
+            Err(AddAppError::AlreadyListed) => form::already_listed_problem(&app.name),
+        };
+        app_picker::show_problem(self.hwnd.get(), &problem.0, problem.1);
     }
 
     // ----- Messages from Windows -----
@@ -666,13 +917,17 @@ impl SettingsWindow {
     /// Handles a message, or returns `None` to let Windows handle it.
     fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let hwnd = self.hwnd.get();
+        // Where the mouse is, for mouse messages: the low and high halves of
+        // `lparam`, each a signed number of pixels, turned into DIPs.
+        let mouse_x = f32::from(lparam.0 as i16) / self.scale();
+        let mouse_y = f32::from((lparam.0 >> 16) as i16) / self.scale();
         match message {
             WM_COMMAND => {
                 // The low half of `wparam` is the control's number, the high
-                // half what happened to it.
+                // half what happened to it, and `lparam` the control.
                 let id = (wparam.0 & 0xffff) as u16;
                 let event = ((wparam.0 >> 16) & 0xffff) as u32;
-                self.command(id, event);
+                self.command(id, event, HWND(lparam.0 as *mut _));
                 Some(LRESULT(0))
             }
             WM_DRAWITEM => {
@@ -700,6 +955,30 @@ impl SettingsWindow {
             // WM_PAINT covers the whole page, so skip Windows' own clearing,
             // which would flash white.
             WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_MOUSEWHEEL => {
+                // How far the wheel turned: 120 for each notch, up being
+                // positive. Windows says how many lines a notch scrolls.
+                let notches = f32::from((wparam.0 >> 16) as i16) / 120.0;
+                self.scroll_by(-notches * wheel_lines() * WHEEL_LINE);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN => {
+                self.mouse_down(mouse_x, mouse_y);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE => {
+                self.mouse_moved(mouse_y);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP => {
+                self.mouse_up();
+                Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED => {
+                self.dragging.set(None);
+                self.redraw_bar();
+                Some(LRESULT(0))
+            }
             WM_CLOSE => {
                 // SAFETY: a plain call on our own window.
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -709,7 +988,7 @@ impl SettingsWindow {
                 // SAFETY: for this message, `lparam` points to where Windows
                 // suggests the window goes.
                 let suggested = unsafe { *(lparam.0 as *const RECT) };
-                self.fit(Some(suggested));
+                self.fit(Placement::Suggested(suggested));
                 self.redraw_all();
                 Some(LRESULT(0))
             }
@@ -729,20 +1008,21 @@ impl SettingsWindow {
             }
             WM_SETFOCUS => {
                 let last = self.last_focus.get();
-                let all = self.all_controls();
                 // The first number box, the first time.
                 let first = self.controls.get().and_then(|c| c.numbers.first()).map(|n| n.field);
-                let target = if all.contains(&last) { Some(last) } else { first };
-                // SAFETY: plain calls on one of our own controls.
-                unsafe {
-                    let _ = SetFocus(target);
-                    // In a number box, select the number, so typing
-                    // replaces it, as Tab does.
-                    if let Some(target) = target
-                        && self.controls.get().is_some_and(|c| c.numbers.iter().any(|n| n.field == target))
-                    {
-                        SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                    }
+                let target = if self.all_controls().contains(&last) {
+                    Some(last)
+                } else {
+                    first
+                };
+                // SAFETY: a plain call on one of our own controls.
+                let _ = unsafe { SetFocus(target) };
+                // In a number box, select the number, so typing replaces it,
+                // as Tab does.
+                if let Some(target) = target
+                    && self.is_number_box(target)
+                {
+                    select_all(target);
                 }
                 Some(LRESULT(0))
             }
@@ -750,20 +1030,31 @@ impl SettingsWindow {
         }
     }
 
+    fn is_number_box(&self, control: HWND) -> bool {
+        self.controls
+            .get()
+            .is_some_and(|c| c.numbers.iter().any(|n| n.field == control))
+    }
+
     /// A control was used, or Enter or Escape pressed.
-    fn command(&self, id: u16, event: u32) {
+    fn command(&self, id: u16, event: u32, control: HWND) {
         let clicked = event == BN_CLICKED || event == BN_DOUBLECLICKED;
-        let number = |base: u16| {
+        let in_range = |base: u16, count: usize| {
             id.checked_sub(base)
                 .map(usize::from)
-                .filter(|&index| index < NUMBERS.len())
+                .filter(|&index| index < count)
         };
+        let apps = self.apps.borrow().len();
+        // Whatever Tab moves to is scrolled into view.
+        if event == BN_SETFOCUS || event == EN_SETFOCUS {
+            self.show_control(control);
+        }
         if id == ID_ESCAPE {
             // SAFETY: a plain call on our own window.
             let _ = unsafe { ShowWindow(self.hwnd.get(), SW_HIDE) };
         } else if id == ID_ENTER {
             self.press_focused();
-        } else if let Some(index) = number(ID_FIELD) {
+        } else if let Some(index) = in_range(ID_FIELD, NUMBERS.len()) {
             match event {
                 EN_CHANGE => self.number_typed(index),
                 EN_SETFOCUS => self.set_focused_field(Some(index)),
@@ -773,20 +1064,29 @@ impl SettingsWindow {
                 }
                 _ => {}
             }
-        } else if let Some(index) = number(ID_MINUS).filter(|_| clicked) {
+        } else if let Some(index) = in_range(ID_MINUS, NUMBERS.len()).filter(|_| clicked) {
             self.step(index, false);
-        } else if let Some(index) = number(ID_PLUS).filter(|_| clicked) {
+        } else if let Some(index) = in_range(ID_PLUS, NUMBERS.len()).filter(|_| clicked) {
             self.step(index, true);
-        } else if let Some(switch) = Switch::with_id(id) {
+        } else if let Some(index) = in_range(ID_SWITCH, Switch::ALL.len()) {
             if clicked {
-                self.flip(switch);
+                self.flip(Switch::ALL[index]);
             } else if event == BN_SETFOCUS || event == BN_KILLFOCUS {
                 // Screen readers are told which switch has focus.
-                let settings = self.settings.borrow().clone();
-                self.show_switches_and_menu(&settings);
+                self.show_state();
             }
+        } else if let Some(index) = in_range(ID_APP_SWITCH, apps) {
+            if clicked {
+                self.flip_app(index);
+            } else if event == BN_SETFOCUS || event == BN_KILLFOCUS {
+                self.show_state();
+            }
+        } else if let Some(index) = in_range(ID_APP_REMOVE, apps).filter(|_| clicked) {
+            self.remove_app(index);
         } else if id == ID_CHASE && clicked {
             self.choose_chase();
+        } else if id == ID_ADD && clicked {
+            self.show_add_menu();
         }
     }
 
@@ -805,23 +1105,24 @@ impl SettingsWindow {
         {
             self.tidy_number(index);
         } else {
-            self.command(id, BN_CLICKED);
+            self.command(id, BN_CLICKED, focus);
         }
     }
 
     /// Highlights the box of the number being typed in.
     fn set_focused_field(&self, index: Option<usize>) {
         let old = self.focused_field.replace(index);
-        let scale = self.dpi.get() as f32 / 96.0;
+        let scale = self.scale();
+        let offset = self.scroller.get().offset();
         let fields = self.layout.borrow().fields.clone();
         for area in [old, index].into_iter().flatten().filter_map(|i| fields.get(i)) {
             // A little bigger than the box, to cover its outline.
             let area = draw::inset(*area, -2.0);
             let rect = RECT {
                 left: (area.left * scale).floor() as i32,
-                top: (area.top * scale).floor() as i32,
+                top: ((area.top - offset) * scale).floor() as i32,
                 right: (area.right * scale).ceil() as i32,
-                bottom: (area.bottom * scale).ceil() as i32,
+                bottom: ((area.bottom - offset) * scale).ceil() as i32,
             };
             // SAFETY: a plain call on our own window.
             let _ = unsafe { InvalidateRect(Some(self.hwnd.get()), Some(&rect), false) };
@@ -830,7 +1131,7 @@ impl SettingsWindow {
 
     // ----- Drawing -----
 
-    /// Paints the page: the background, headings, cards and words.
+    /// Paints the page, scrolled, and the scroll bar over it.
     fn paint(&self) {
         let hwnd = self.hwnd.get();
         let dark = self.dark.get();
@@ -841,46 +1142,23 @@ impl SettingsWindow {
             let hdc = BeginPaint(hwnd, &mut paint);
             let _ = GetClientRect(hwnd, &mut client);
             if let Some(canvas) = self.painter.begin(hdc, &client, self.dpi.get()) {
-                self.paint_page(&canvas, dark);
+                canvas.clear(theme::d2d(Colour::Canvas, dark, 1.0));
+                let scroller = self.scroller.get();
+                canvas.shift(0.0, -scroller.offset());
+                settings_page::paint(&canvas, &self.layout.borrow(), self.focused_field.get(), dark);
+                canvas.shift(0.0, 0.0);
+                if let Some((top, height)) = scroller.thumb() {
+                    // Stronger while it is being dragged.
+                    let alpha = if self.dragging.get().is_some() { 0.8 } else { 0.5 };
+                    let left = canvas.width - BAR_GAP - BAR_WIDTH;
+                    canvas.pill(
+                        draw::rect(left, top + BAR_GAP, BAR_WIDTH, height - 2.0 * BAR_GAP),
+                        theme::d2d(Colour::Faint, dark, alpha),
+                    );
+                }
                 canvas.finish();
             }
             let _ = EndPaint(hwnd, &paint);
-        }
-    }
-
-    fn paint_page(&self, canvas: &Canvas, dark: bool) {
-        canvas.clear(theme::d2d(Colour::Canvas, dark, 1.0));
-        let layout = self.layout.borrow();
-        for (text, area) in &layout.headings {
-            page::draw_heading(canvas, text, area.left, area.top, area.bottom - area.top, dark);
-        }
-        for card in &layout.cards {
-            page::draw_card(canvas, card, dark);
-        }
-        for words in &layout.words {
-            let colour = theme::d2d(words.colour, dark, 1.0);
-            if words.wraps {
-                canvas.paragraph(words.text, words.font, colour, words.area);
-            } else {
-                canvas.text(words.text, words.font, colour, words.area, Align::Left);
-            }
-        }
-        for (index, area) in layout.fields.iter().enumerate() {
-            let focused = self.focused_field.get() == Some(index);
-            canvas.rounded_rect(*area, FIELD_RADIUS, theme::d2d(Colour::Surface2, dark, 1.0));
-            // A green outline while typing in it, as Windows' own boxes have
-            // a coloured line while in use.
-            let (colour, width) = if focused {
-                (Colour::Moss, 1.5)
-            } else {
-                (Colour::Line, 1.0)
-            };
-            canvas.rounded_outline(
-                draw::inset(*area, width / 2.0),
-                FIELD_RADIUS - width / 2.0,
-                theme::d2d(colour, dark, 1.0),
-                width,
-            );
         }
     }
 
@@ -890,19 +1168,34 @@ impl SettingsWindow {
         let Some(canvas) = self.painter.begin(item.hDC, &item.rcItem, self.dpi.get()) else {
             return;
         };
-        // Every control sits on a card.
-        canvas.clear(theme::d2d(Colour::Surface, dark, 1.0));
-        let look = ButtonLook::of(item, dark);
         let id = item.CtlID as u16;
+        // Every control sits on a card, except the "Add App…" button.
+        let background = if id == ID_ADD {
+            Colour::Canvas
+        } else {
+            Colour::Surface
+        };
+        canvas.clear(theme::d2d(background, dark, 1.0));
+        let look = ButtonLook::of(item, dark);
         let settings = self.settings.borrow();
-        if let Some(switch) = Switch::with_id(id) {
+        let numbers = NUMBERS.len() as u16;
+        let apps = settings.hostile_apps.len().min(MOST_APPS) as u16;
+        if (ID_SWITCH..ID_SWITCH + Switch::ALL.len() as u16).contains(&id) {
+            let switch = Switch::ALL[usize::from(id - ID_SWITCH)];
             controls::draw_switch(&canvas, switch.is_on(&settings), look);
+        } else if (ID_APP_SWITCH..ID_APP_SWITCH + apps).contains(&id) {
+            let on = settings.hostile_apps[usize::from(id - ID_APP_SWITCH)].enabled;
+            controls::draw_switch(&canvas, on, look);
+        } else if (ID_APP_REMOVE..ID_APP_REMOVE + apps).contains(&id) {
+            controls::draw_button(&canvas, form::REMOVE, SMALL_BUTTON_FONT, None, look);
+        } else if id == ID_ADD {
+            controls::draw_button(&canvas, form::ADD_APP, SMALL_BUTTON_FONT, None, look);
         } else if id == ID_CHASE {
             let chosen = position_of(&CHASE_CHOICES, &settings.chase_apps);
             controls::draw_menu_button(&canvas, CHASE_CHOICES[chosen].0, FIELD_FONT, look);
-        } else if (ID_MINUS..ID_MINUS + NUMBERS.len() as u16).contains(&id) {
+        } else if (ID_MINUS..ID_MINUS + numbers).contains(&id) {
             controls::draw_step_button(&canvas, false, look);
-        } else if (ID_PLUS..ID_PLUS + NUMBERS.len() as u16).contains(&id) {
+        } else if (ID_PLUS..ID_PLUS + numbers).contains(&id) {
             controls::draw_step_button(&canvas, true, look);
         }
         drop(settings);
@@ -920,15 +1213,31 @@ impl Drop for SettingsWindow {
     }
 }
 
-/// Makes the window's controls, in the order Tab moves through them.
+/// How many lines one notch of the mouse wheel scrolls, as set in Windows.
+fn wheel_lines() -> f32 {
+    let mut lines: u32 = 3;
+    // SAFETY: `lines` is the kind of value this setting writes.
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&raw mut lines).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    // A huge number means "a screenful at a time"; a few lines will do.
+    lines.min(10) as f32
+}
+
+/// Makes the window's fixed controls, in the order Tab moves through them.
 ///
 /// # Safety
 /// `parent` and `instance` must be valid.
 unsafe fn make_controls(parent: HWND, instance: HINSTANCE) -> Controls {
     let button = WINDOW_STYLE(BS_OWNERDRAW as u32);
-    // `BS_NOTIFY` makes a switch report when it gains or loses focus, so
-    // screen readers can be kept up to date.
-    let switch_style = WINDOW_STYLE((BS_OWNERDRAW | BS_NOTIFY) as u32) | WS_TABSTOP;
+    // `BS_NOTIFY` makes a button report when it gains or loses focus, so it
+    // can be scrolled into view and screen readers kept up to date.
+    let tab_button = WINDOW_STYLE((BS_OWNERDRAW | BS_NOTIFY) as u32) | WS_TABSTOP;
     let field_style =
         WINDOW_STYLE((ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL) as u32) | WS_TABSTOP;
     // SAFETY: the caller promises the window and instance are valid. Each
@@ -967,15 +1276,10 @@ unsafe fn make_controls(parent: HWND, instance: HINSTANCE) -> Controls {
             .collect();
         let switches = Switch::ALL
             .iter()
-            .map(|switch| {
-                let control = child(
-                    parent,
-                    instance,
-                    w!("BUTTON"),
-                    switch.name(),
-                    switch_style,
-                    switch.id(),
-                );
+            .enumerate()
+            .map(|(index, switch)| {
+                let id = ID_SWITCH + index as u16;
+                let control = child(parent, instance, w!("BUTTON"), switch.name(), tab_button, id);
                 press_reliably(control);
                 control
             })
@@ -985,169 +1289,26 @@ unsafe fn make_controls(parent: HWND, instance: HINSTANCE) -> Controls {
             instance,
             w!("BUTTON"),
             form::CHASE_APPS.title,
-            button | WS_TABSTOP,
+            tab_button,
             ID_CHASE,
         );
-        press_reliably(chase);
+        let add = child(parent, instance, w!("BUTTON"), form::ADD_APP, tab_button, ID_ADD);
+        for control in [chase, add] {
+            press_reliably(control);
+        }
         Controls {
             numbers,
             switches,
             chase,
+            add,
         }
     }
 }
 
-/// Works out where everything on the page goes, in DIPs.
-fn lay_out(painter: &Painter, controls: &Controls) -> Layout {
-    let mut layout = Layout::default();
-    let left = PAGE_PADDING;
-    let mut y = TOP_PADDING;
-    let mut all_words = Vec::new();
-    let mut words = |text, font, colour, area, wraps| {
-        all_words.push(Words {
-            text,
-            font,
-            colour,
-            area,
-            wraps,
-        });
-    };
-
-    // The heading and the line under it.
-    let title_height = painter.measure("Settings", TITLE_FONT).1;
-    words(
-        "Settings",
-        TITLE_FONT,
-        Colour::Ink,
-        draw::rect(left, y, CARD_WIDTH, title_height),
-        false,
-    );
-    y += title_height + 2.0;
-    let subtitle_height = painter.measure(form::SUBTITLE, SUBTITLE_FONT).1;
-    words(
-        form::SUBTITLE,
-        SUBTITLE_FONT,
-        Colour::Muted,
-        draw::rect(left, y, CARD_WIDTH, subtitle_height),
-        false,
-    );
-    y += subtitle_height + SECTION_SPACING;
-
-    // The menu button is as wide as its longest choice.
-    let menu_width = CHASE_CHOICES
-        .iter()
-        .map(|(title, _)| painter.measure(title, FIELD_FONT).0)
-        .fold(0.0, f32::max)
-        + 2.0 * MENU_BUTTON_PADDING
-        + MENU_ARROW_ROOM;
-    let menu_width = menu_width.ceil();
-    let heading_height = painter.measure("TIMER", HEADING_FONT).1;
-    let title_line = painter.measure("Focus", ROW_TITLE_FONT).1;
-
-    for (section, (heading, rows)) in SECTIONS.iter().enumerate() {
-        if section > 0 {
-            y += SECTION_SPACING;
-        }
-        layout
-            .headings
-            .push((heading, draw::rect(left, y, CARD_WIDTH, heading_height)));
-        y += heading_height + HEADING_GAP;
-
-        let mut card = Card {
-            area: draw::rect(left, y, CARD_WIDTH, 0.0),
-            dividers: Vec::new(),
-        };
-        let right = left + CARD_WIDTH - CARD_INSET;
-        for (row, kind) in rows.iter().enumerate() {
-            if row > 0 {
-                card.dividers.push(y);
-            }
-            let (title, note) = match kind {
-                RowKind::Number(index) => (NUMBERS[*index].name, None),
-                RowKind::Switch(switch) => (switch.text().title, Some(switch.text().note)),
-                RowKind::Chase => (form::CHASE_APPS.title, Some(form::CHASE_APPS.note)),
-            };
-            let (control_width, control_height) = match kind {
-                RowKind::Number(_) => (NUMBER_ROW_WIDTH, FIELD_HEIGHT),
-                RowKind::Switch(_) => SWITCH_SIZE,
-                RowKind::Chase => (menu_width, MENU_HEIGHT),
-            };
-            let words_width = CARD_WIDTH - 2.0 * CARD_INSET - control_width - WORDS_GAP;
-            let note_width = NOTE_WIDTH.min(words_width);
-            let note_height = note.map_or(0.0, |note| painter.measure_wrapped(note, NOTE_FONT, note_width));
-            let words_height = title_line + note.map_or(0.0, |_| 2.0 + note_height);
-            let row_height = 2.0 * ROW_PADDING + words_height.max(control_height);
-
-            // The words on the left and the controls on the right, both
-            // centred up and down in the row.
-            let words_top = y + (row_height - words_height) / 2.0;
-            let words_left = left + CARD_INSET;
-            words(
-                title,
-                ROW_TITLE_FONT,
-                Colour::Ink,
-                draw::rect(words_left, words_top, words_width, title_line),
-                false,
-            );
-            if let Some(note) = note {
-                words(
-                    note,
-                    NOTE_FONT,
-                    Colour::Muted,
-                    draw::rect(words_left, words_top + title_line + 2.0, note_width, note_height),
-                    true,
-                );
-            }
-            let middle = y + row_height / 2.0;
-            let centred = |x: f32, width: f32, height: f32| draw::rect(x, middle - height / 2.0, width, height);
-            match kind {
-                RowKind::Number(index) => {
-                    let parts = &controls.numbers[*index];
-                    let mut x = right - NUMBER_ROW_WIDTH;
-                    layout.controls.push((parts.minus, centred(x, STEP_SIZE, STEP_SIZE)));
-                    x += STEP_SIZE + PART_GAP;
-                    let field = centred(x, FIELD_WIDTH, FIELD_HEIGHT);
-                    layout.fields.push(field);
-                    // Windows' text box sits inside the box drawn for it,
-                    // one line tall, so the number is centred in the box.
-                    let line = painter.measure("0", FIELD_FONT).1.ceil();
-                    layout
-                        .controls
-                        .push((parts.field, centred(x + 4.0, FIELD_WIDTH - 8.0, line)));
-                    x += FIELD_WIDTH + PART_GAP;
-                    layout.controls.push((parts.plus, centred(x, STEP_SIZE, STEP_SIZE)));
-                    x += STEP_SIZE + UNIT_GAP;
-                    words(
-                        NUMBERS[*index].unit,
-                        NOTE_FONT,
-                        Colour::Muted,
-                        centred(x, UNIT_WIDTH, row_height - 2.0 * ROW_PADDING),
-                        false,
-                    );
-                }
-                RowKind::Switch(switch) => {
-                    let control = controls.switches[Switch::ALL
-                        .iter()
-                        .position(|s| s == switch)
-                        .unwrap_or(0)];
-                    let (width, height) = SWITCH_SIZE;
-                    layout.controls.push((control, centred(right - width, width, height)));
-                }
-                RowKind::Chase => {
-                    layout.controls.push((
-                        controls.chase,
-                        centred(right - menu_width, menu_width, MENU_HEIGHT),
-                    ));
-                }
-            }
-            y += row_height;
-        }
-        card.area.bottom = y;
-        layout.cards.push(card);
-    }
-    layout.words = all_words;
-    layout.height = (y + PAGE_PADDING).ceil();
-    layout
+/// Selects all the text in a text box, so typing replaces it.
+fn select_all(field: HWND) {
+    // SAFETY: a plain message to one of our own controls.
+    unsafe { SendMessageW(field, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
 }
 
 /// The text in a control.

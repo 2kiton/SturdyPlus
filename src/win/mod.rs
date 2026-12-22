@@ -8,6 +8,7 @@
 
 mod accessibility;
 mod app;
+mod app_picker;
 mod app_watch;
 mod clock;
 mod controls;
@@ -19,6 +20,8 @@ mod pet_controller;
 mod pet_image;
 mod pet_window;
 mod screens;
+mod scroller;
+mod settings_page;
 mod settings_window;
 mod sound;
 mod speech_bubble;

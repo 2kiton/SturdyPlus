@@ -357,19 +357,11 @@ impl App {
 
     /// Saves new settings from the Settings window and puts them into effect.
     fn apply_settings(&self, new: &Settings) {
-        let mut new = new.clone();
-        if let Some(path) = files::settings_path() {
-            // The Settings window doesn't list the apps yet, so the file is
-            // still where they are changed, perhaps while the app runs. Keep
-            // the file's list rather than writing over it, and use it.
-            if let Ok(file) = Settings::load(&path) {
-                new.hostile_apps = file.hostile_apps;
-            }
-            if let Err(error) = new.save(&path) {
-                eprintln!("Could not save settings to {path:?}: {error}");
-            }
+        if let Some(path) = files::settings_path()
+            && let Err(error) = new.save(&path)
+        {
+            eprintln!("Could not save settings to {path:?}: {error}");
         }
-        let new = &new;
         let old = self.settings.replace(new.clone());
         // A phase already under way keeps its length; see `set_config`.
         self.timer.borrow_mut().set_config(timer_config(new));
@@ -412,7 +404,6 @@ fn mood(timer: &PomodoroTimer) -> Mood {
 }
 
 /// Reads the user's settings from their file, creating it the first time.
-/// Until the Settings window lists the apps, the file is how to change them.
 fn load_settings() -> Settings {
     match files::settings_path() {
         Some(path) => Settings::load_or_create(&path),

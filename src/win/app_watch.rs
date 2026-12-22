@@ -3,6 +3,8 @@
 //!
 //! `app.rs` decides whether the app in front deserves to be chased, and
 //! `pet_controller.rs` runs the chase and calls `quit` when the pet gets there.
+//! `app_picker.rs` asks `programs_with_windows` which apps to offer in
+//! Settings.
 //!
 //! Apps are known by their program's file name, such as "Discord.exe" (see
 //! `HostileApp` in `logic/settings.rs`). None of this needs the user to
@@ -16,7 +18,7 @@
 //! closes that program.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::PathBuf;
 
 use windows::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM,
@@ -34,9 +36,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PostMessageW, SetTimer,
-    WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_EX_TOOLWINDOW,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    KillTimer, PostMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -132,7 +134,13 @@ pub fn front_app() -> Option<OtherApp> {
     if window.is_invalid() {
         return None;
     }
-    let pid = window_pid(window);
+    app_of(window_pid(window))
+}
+
+/// The app that the program with process number `pid` counts as: itself,
+/// or the program it is a helper for. `None` for this app, or one that
+/// can't be looked at.
+fn app_of(pid: u32) -> Option<OtherApp> {
     // SAFETY: a plain call.
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
         return None;
@@ -173,6 +181,31 @@ pub fn front_app() -> Option<OtherApp> {
         program: owner.to_owned(),
         ..app
     })
+}
+
+/// The programs with a window in the taskbar, as the file each one was
+/// started from, for the "Add App…" menu in Settings. A helper's windows
+/// count as the program it belongs to, as in `front_app`. Not this app, and
+/// each program only once, in the order of their windows from front to back.
+pub fn programs_with_windows() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for window in top_level_windows(None) {
+        if !is_taskbar_window(window) {
+            continue;
+        }
+        let path = app_of(window_pid(window))
+            .and_then(|app| Process::open(app.pid, PROCESS_QUERY_LIMITED_INFORMATION))
+            .and_then(|process| process.path());
+        // File names aren't case-sensitive on Windows.
+        if let Some(path) = path
+            && !found
+                .iter()
+                .any(|known| known.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        {
+            found.push(path);
+        }
+    }
+    found
 }
 
 /// The process number of the program that started this one.
@@ -240,7 +273,7 @@ pub fn quit(app: &OtherApp) {
                 .is_some_and(|program| program.eq_ignore_ascii_case(&app.window_program))
         });
     if app.window_pid == app.pid || helper.is_some() {
-        for window in top_level_windows(app.window_pid) {
+        for window in top_level_windows(Some(app.window_pid)) {
             // SAFETY: a plain call. If the window has gone, it fails
             // harmlessly.
             let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -284,6 +317,12 @@ impl Process {
 
     /// The program's file name, such as "Discord.exe".
     fn program(&self) -> Option<String> {
+        let path = self.path()?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// Where the program's file is, such as "C:\...\Discord.exe".
+    fn path(&self) -> Option<PathBuf> {
         let mut path = [0u16; 1024];
         let mut length = path.len() as u32;
         // SAFETY: `path` has room for `length` characters, and Windows sets
@@ -297,9 +336,7 @@ impl Process {
             )
         }
         .ok()?;
-        let path = String::from_utf16_lossy(&path[..length as usize]);
-        let name = Path::new(&path).file_name()?.to_string_lossy().into_owned();
-        Some(name)
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..length as usize])))
     }
 
     /// When it started, in Windows' units, for comparing. `None` if Windows
@@ -342,13 +379,14 @@ fn front_window(pid: u32) -> Option<HWND> {
         return Some(front);
     }
     // Windows lists them from the front to the back.
-    top_level_windows(pid)
+    top_level_windows(Some(pid))
         .into_iter()
         .find(|window| is_real_window(*window))
 }
 
-/// Every window the program has on screen that isn't inside another one.
-fn top_level_windows(pid: u32) -> Vec<HWND> {
+/// Every window on screen that isn't inside another one: the program's, or
+/// every program's if `pid` is `None`.
+fn top_level_windows(pid: Option<u32>) -> Vec<HWND> {
     let mut found = (pid, Vec::new());
     // SAFETY: `collect` only uses `found` during this call.
     unsafe {
@@ -360,9 +398,10 @@ fn top_level_windows(pid: u32) -> Vec<HWND> {
 extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
     // SAFETY: `top_level_windows` passes a pointer to its `found`, which
     // lives until `EnumWindows` returns.
-    let (pid, windows) = unsafe { &mut *(found.0 as *mut (u32, Vec<HWND>)) };
+    let (pid, windows) = unsafe { &mut *(found.0 as *mut (Option<u32>, Vec<HWND>)) };
+    let theirs = pid.is_none_or(|pid| window_pid(window) == pid);
     // SAFETY: a plain call.
-    if window_pid(window) == *pid && unsafe { IsWindowVisible(window) }.as_bool() {
+    if theirs && unsafe { IsWindowVisible(window) }.as_bool() {
         windows.push(window);
     }
     true.into() // Keep going.
@@ -371,24 +410,14 @@ extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
 /// Whether it is an ordinary window the user can see: not minimised, hidden
 /// on another virtual desktop, a floating tool palette or too small.
 fn is_real_window(window: HWND) -> bool {
-    // SAFETY: plain calls. `cloaked` is the kind of value asked for.
+    // SAFETY: plain calls.
     unsafe {
         if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
             return false;
         }
-        if GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
-            return false;
-        }
-        let mut cloaked: u32 = 0;
-        let _ = DwmGetWindowAttribute(
-            window,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        );
-        if cloaked != 0 {
-            return false;
-        }
+    }
+    if is_tool_window(window) || is_cloaked(window) {
+        return false;
     }
     let Some(frame) = frame(window) else {
         return false;
@@ -396,6 +425,42 @@ fn is_real_window(window: HWND) -> bool {
     let screen = Screen::at(frame.left, frame.top);
     frame.right - frame.left >= screen.pixels(SMALLEST_WINDOW.0)
         && frame.bottom - frame.top >= screen.pixels(SMALLEST_WINDOW.1)
+}
+
+/// Whether a window gets a button in the taskbar, the way Windows decides:
+/// shown, not a floating tool palette, not belonging to another window (as
+/// dialog boxes do), and with a title. Minimised ones count.
+fn is_taskbar_window(window: HWND) -> bool {
+    // SAFETY: plain calls. `GetWindow` fails if there is no owner.
+    let (shown, owned, titled) = unsafe {
+        (
+            IsWindowVisible(window).as_bool(),
+            GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
+            GetWindowTextLengthW(window) > 0,
+        )
+    };
+    shown && !owned && titled && !is_tool_window(window) && !is_cloaked(window)
+}
+
+fn is_tool_window(window: HWND) -> bool {
+    // SAFETY: a plain call.
+    unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 }
+}
+
+/// Whether Windows is hiding the window, for example because it is on
+/// another virtual desktop.
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    // SAFETY: `cloaked` is the kind of value this setting writes.
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    cloaked != 0
 }
 
 /// The window's edges as they look, in pixels. (Its plain size includes an

@@ -59,6 +59,34 @@ pub const NO_APPS: RowText = RowText {
 pub const AUTO_START_SWITCH: &str = "Start the next phase automatically";
 pub const SOUND_SWITCH: &str = "Play a sound when a phase ends";
 
+/// The button under the app list, and the menu it opens.
+pub const ADD_APP: &str = "Add App…";
+/// In the menu when there is nothing to offer.
+pub const NO_OTHER_APPS: &str = "No other apps are open";
+/// The last item in the menu, for picking an app's file.
+#[cfg(not(windows))]
+pub const CHOOSE_APP_FILE: &str = "Choose from Applications…";
+#[cfg(windows)]
+pub const CHOOSE_APP_FILE: &str = "Choose a Program…";
+/// Next to each app in the list.
+pub const REMOVE: &str = "Remove";
+
+/// Why an app can't be added: a title, and a line explaining it.
+pub fn protected_problem(name: &str) -> (String, &'static str) {
+    #[cfg(not(windows))]
+    let why = "It is part of macOS, and closing it could break your desktop.";
+    #[cfg(windows)]
+    let why = "It is part of Windows, and closing it could break your desktop.";
+    (format!("The pet won't chase {name}"), why)
+}
+
+pub fn already_listed_problem(name: &str) -> (String, &'static str) {
+    (
+        format!("{name} is already on the list"),
+        "Its switch turns chasing it on and off.",
+    )
+}
+
 /// Under the list of apps the pet chases.
 pub const APPS_WARNING: &str = "When the pet reaches one of these apps, it quits it. If the \
     app hasn't closed 1.5 seconds later, it is force-quit, and unsaved work in it can be \

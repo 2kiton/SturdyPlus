@@ -27,7 +27,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection,
     IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1,
 };
@@ -341,6 +342,15 @@ impl Painter {
             format
                 .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
                 .ok()?;
+            // Words too long for their box, such as an app with a long name,
+            // end in "…" rather than running past it.
+            let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format).ok();
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = format.SetTrimming(&trimming, ellipsis.as_ref());
             format
         };
         self.formats.borrow_mut().push((font, format.clone()));
@@ -446,6 +456,13 @@ impl Canvas<'_> {
         // SAFETY: a plain call on a valid brush.
         unsafe { self.brush.SetColor(&colour) };
         &self.brush
+    }
+
+    /// Moves everything drawn after this by `(x, y)`, such as a page that has
+    /// scrolled up. `(0, 0)` puts it back.
+    pub fn shift(&self, x: f32, y: f32) {
+        // SAFETY: drawing is under way.
+        unsafe { self.target.SetTransform(&Matrix3x2::translation(x, y)) };
     }
 
     /// Fills a rectangle with square corners.
