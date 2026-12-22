@@ -1,34 +1,56 @@
-//! The pet's picture on Windows: the built-in default, decoded with WIC
-//! ("Windows Imaging Component", Windows' own reader for PNG, JPEG, GIF and
-//! more). The Windows twin of `mac/pet_image.rs`.
+//! The pet's picture on Windows: the built-in default, or one the user
+//! chose, decoded with WIC ("Windows Imaging Component", Windows' own reader
+//! for PNG, JPEG, GIF, WebP and more). The Windows twin of
+//! `mac/pet_image.rs`.
 //!
-//! For now this is only the default pet. Users' own pictures come with the
-//! Windows Settings window.
+//! Chosen pictures are checked and copied into the app's folder following
+//! the rules in `logic/pet_files.rs`, shared with the Mac. `pet_window.rs`
+//! draws the pet with this, and `settings_window.rs` the preview.
+//!
+//! For now an animated GIF shows its first frame.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource,
-    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode,
+    IWICBitmapSource, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICBitmapTransformFlipHorizontal,
+    WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0,
+    WICBitmapTransformRotate90, WICBitmapTransformRotate180, WICBitmapTransformRotate270,
     WICDecodeMetadataCacheOnLoad,
 };
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{Interface, Result};
+use windows::Win32::System::Variant::VT_UI2;
+use windows::core::{Interface, Result, w};
 
 use crate::logic::pet::Facing;
+use crate::logic::pet_files::{self, PIXEL_ART_SIZE};
+pub use crate::logic::pet_files::ImportError;
+use crate::logic::settings::Settings;
+use crate::win::draw::{Canvas, rect};
+use crate::win::files;
 
 /// The default pet. The picture is stored inside the app itself.
 static DEFAULT_PET: &[u8] = include_bytes!("../../assets/pet.png");
 
-/// Pictures this many pixels across or fewer count as pixel art: they are
-/// enlarged with sharp square pixels instead of smoothly. As on the Mac.
-const PIXEL_ART_SIZE: u32 = 128;
+/// Bigger pictures are shrunk to this many pixels across (or high) when
+/// loaded. The pet is 96 points, so even at three times normal size this is
+/// plenty, and a large photo doesn't take up hundreds of megabytes.
+const LARGEST_SIDE: u32 = 512;
 
 /// A picture ready to draw.
 pub struct PetPicture {
-    /// The decoded pixels, in the form Direct2D draws fastest.
-    pub pixels: IWICBitmapSource,
-    pub width: u32,
-    pub height: u32,
-    pub pixel_art: bool,
+    /// The decoded pixels, kept in memory in the form Direct2D draws fastest.
+    pixels: IWICBitmapSource,
+    width: u32,
+    height: u32,
+    /// Small pictures are enlarged with sharp square pixels, not smoothly.
+    pixel_art: bool,
     /// Which way the picture faces.
     pub faces: Facing,
 }
@@ -39,10 +61,30 @@ impl PetPicture {
         Self::from_bytes(DEFAULT_PET, Facing::Left)
     }
 
+    /// The picture the settings ask for. If it can't be loaded, for example
+    /// because the file was deleted, this says why and uses the default pet.
+    /// `None` only if even that fails.
+    pub fn load(settings: &Settings) -> Option<Self> {
+        if let Some(name) = &settings.pet_picture {
+            let picture = files::data_folder()
+                .and_then(|folder| pet_files::stored_picture(&folder, name))
+                .and_then(|path| fs::read(path).ok())
+                .and_then(|bytes| Self::from_bytes(&bytes, settings.pet_faces).ok());
+            if picture.is_some() {
+                return picture;
+            }
+            eprintln!("Couldn't load the pet picture {name:?}, so using the default pet.");
+        }
+        Self::default_pet()
+            .inspect_err(|error| eprintln!("Could not load the pet's picture: {error}"))
+            .ok()
+    }
+
     /// Decodes a picture file's contents. Needs COM, which `app.rs` starts.
-    fn from_bytes(bytes: &'static [u8], faces: Facing) -> Result<Self> {
-        // SAFETY: plain calls on valid objects. The bytes are `static`, so
-        // they outlive the stream that reads them.
+    fn from_bytes(bytes: &[u8], faces: Facing) -> Result<Self> {
+        // SAFETY: plain calls on valid objects. Every pixel is copied out
+        // (`CreateBitmapFromSource` with `WICBitmapCacheOnLoad`) before this
+        // returns, so nothing reads `bytes` after they are gone.
         unsafe {
             let factory: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -51,28 +93,141 @@ impl PetPicture {
             let decoder =
                 factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?;
             let frame = decoder.GetFrame(0)?;
+            // Phone photos are often stored on their side, with a note saying
+            // which way up they go. WIC doesn't turn them by itself (the Mac
+            // does), so turn them here.
+            let mut upright: IWICBitmapSource = frame.cast()?;
+            let turn = turn_for_orientation(orientation(&frame));
+            if turn != WICBitmapTransformRotate0 {
+                let rotator = factory.CreateBitmapFlipRotator()?;
+                rotator.Initialize(&upright, turn)?;
+                upright = rotator.cast()?;
+            }
             // Converted to 32-bit colour with "premultiplied" see-through-ness,
             // which is what Direct2D expects.
             let converter = factory.CreateFormatConverter()?;
             converter.Initialize(
-                &frame,
+                &upright,
                 &GUID_WICPixelFormat32bppPBGRA,
                 WICBitmapDitherTypeNone,
                 None,
                 0.0,
                 WICBitmapPaletteTypeCustom,
             )?;
-            let pixels: IWICBitmapSource = converter.cast()?;
             let (mut width, mut height) = (0, 0);
-            pixels.GetSize(&mut width, &mut height)?;
+            converter.GetSize(&mut width, &mut height)?;
+            if width == 0 || height == 0 {
+                return Err(windows::core::Error::empty());
+            }
+            let pixel_art = width.max(height) <= PIXEL_ART_SIZE;
+
+            let mut source: IWICBitmapSource = converter.cast()?;
+            let (new_width, new_height) = shrunk_to_fit(width, height);
+            if (new_width, new_height) != (width, height) {
+                let scaler = factory.CreateBitmapScaler()?;
+                scaler.Initialize(&source, new_width, new_height, WICBitmapInterpolationModeFant)?;
+                source = scaler.cast()?;
+            }
+            let pixels: IWICBitmapSource =
+                factory.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?.cast()?;
             Ok(Self {
                 pixels,
-                width,
-                height,
-                pixel_art: width.max(height) <= PIXEL_ART_SIZE,
+                width: new_width,
+                height: new_height,
+                pixel_art,
                 faces,
             })
         }
+    }
+
+    /// Draws the picture as large as fits inside `area` without stretching
+    /// it, centred and standing on the bottom edge, as on the Mac.
+    /// `mirrored` flips it to face the other way.
+    pub fn draw(&self, canvas: &Canvas, area: D2D_RECT_F, mirrored: bool) {
+        let (area_width, area_height) = (area.right - area.left, area.bottom - area.top);
+        let (w, h) = (self.width as f32, self.height as f32);
+        let scale = (area_width / w).min(area_height / h);
+        let (width, height) = (w * scale, h * scale);
+        let fitted = rect(
+            area.left + (area_width - width) / 2.0,
+            area.bottom - height,
+            width,
+            height,
+        );
+        canvas.picture(&self.pixels, fitted, mirrored, self.pixel_art);
+    }
+}
+
+/// The photo's "orientation" note (from EXIF, the details cameras add to
+/// JPEGs), or 1, meaning "already upright", if it has none.
+fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    // SAFETY: plain calls on a valid frame. `value` is cleared before it
+    // goes, as Windows asks, in case it holds something other than a number.
+    unsafe {
+        let Ok(reader) = frame.GetMetadataQueryReader() else {
+            return 1; // Pictures with no details at all, like many PNGs.
+        };
+        let mut value = PROPVARIANT::default();
+        let mut found = 1;
+        if reader.GetMetadataByName(w!("System.Photo.Orientation"), &mut value).is_ok()
+            && value.Anonymous.Anonymous.vt == VT_UI2
+        {
+            found = value.Anonymous.Anonymous.Anonymous.uiVal;
+        }
+        let _ = PropVariantClear(&mut value);
+        found
+    }
+}
+
+/// How to turn a picture with EXIF orientation `orientation` upright. WIC
+/// flips first, then turns clockwise (checked by `photos_are_turned_upright`).
+fn turn_for_orientation(orientation: u16) -> WICBitmapTransformOptions {
+    let both = |a: WICBitmapTransformOptions, b: WICBitmapTransformOptions| {
+        WICBitmapTransformOptions(a.0 | b.0)
+    };
+    match orientation {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => both(WICBitmapTransformRotate270, WICBitmapTransformFlipHorizontal),
+        6 => WICBitmapTransformRotate90,
+        7 => both(WICBitmapTransformRotate90, WICBitmapTransformFlipHorizontal),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0, // 1 (upright), or a value that makes no sense.
+    }
+}
+
+/// The size a picture is kept at: as it is, or shrunk so neither side is
+/// over `LARGEST_SIDE`, keeping its shape.
+fn shrunk_to_fit(width: u32, height: u32) -> (u32, u32) {
+    let largest = width.max(height);
+    if largest <= LARGEST_SIDE {
+        return (width, height);
+    }
+    let shrink = |side: u32| {
+        (u64::from(side) * u64::from(LARGEST_SIDE) / u64::from(largest)).max(1) as u32
+    };
+    (shrink(width), shrink(height))
+}
+
+/// Copies a picture into the app's folder after checking Windows can show
+/// it (see `pet_files::import`). Returns the copy's name, for the settings.
+pub fn import(source: &Path) -> std::result::Result<String, ImportError> {
+    let folder = files::data_folder().ok_or_else(|| {
+        ImportError::CantSave(io::Error::new(io::ErrorKind::NotFound, "no AppData folder"))
+    })?;
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis());
+    pet_files::import(source, &folder, time, |bytes| {
+        PetPicture::from_bytes(bytes, Facing::Left).is_ok()
+    })
+}
+
+/// Deletes the copied pictures that are no longer used, apart from `keep`.
+pub fn remove_unused(keep: Option<&str>) {
+    if let Some(folder) = files::data_folder() {
+        pet_files::remove_unused(&folder, keep);
     }
 }
 
@@ -82,13 +237,147 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
-    #[test]
-    fn the_default_pet_loads() {
+    fn start_com() {
         // SAFETY: a plain call. Each test runs on its own thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    }
+
+    #[test]
+    fn the_default_pet_loads() {
+        start_com();
         let pet = PetPicture::default_pet().expect("the default pet is a valid PNG");
         assert_eq!((pet.width, pet.height), (190, 168));
         assert!(!pet.pixel_art);
         assert_eq!(pet.faces, Facing::Left);
+    }
+
+    #[test]
+    fn files_that_are_not_pictures_are_refused() {
+        start_com();
+        assert!(PetPicture::from_bytes(b"not a picture", Facing::Left).is_err());
+    }
+
+    /// A JPEG 64 pixels wide and 32 high: red in the top-left quarter, green
+    /// in the top-right, blue along the bottom. Its EXIF orientation note
+    /// says `orientation`.
+    fn tagged_jpeg(orientation: u16) -> Vec<u8> {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::Graphics::Imaging::{
+            GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, WICBitmapEncoderNoCache,
+        };
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows::Win32::System::Com::STREAM_SEEK_SET;
+
+        let (width, height) = (64u32, 32u32);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                // Blue, green, red: the order of the bytes in this format.
+                pixels.extend_from_slice(match (y < height / 2, x < width / 2) {
+                    (true, true) => &[0, 0, 255],
+                    (true, false) => &[0, 255, 0],
+                    _ => &[255, 0, 0],
+                });
+            }
+        }
+        // SAFETY: plain calls on valid objects, in the order WIC asks.
+        unsafe {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            let bitmap = factory
+                .CreateBitmapFromMemory(width, height, &GUID_WICPixelFormat24bppBGR, width * 3, &pixels)
+                .unwrap();
+            let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).unwrap();
+            let encoder = factory.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).unwrap();
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache).unwrap();
+            let (mut frame, mut options) = (None, None);
+            encoder.CreateNewFrame(&mut frame, &mut options).unwrap();
+            let frame = frame.unwrap();
+            frame.Initialize(options.as_ref()).unwrap();
+            frame.SetSize(width, height).unwrap();
+            let mut format = GUID_WICPixelFormat24bppBGR;
+            frame.SetPixelFormat(&mut format).unwrap();
+            let mut value = PROPVARIANT::default();
+            (*value.Anonymous.Anonymous).vt = VT_UI2;
+            (*value.Anonymous.Anonymous).Anonymous.uiVal = orientation;
+            frame
+                .GetMetadataQueryWriter()
+                .unwrap()
+                .SetMetadataByName(w!("System.Photo.Orientation"), &value)
+                .unwrap();
+            frame.WriteSource(&bitmap, std::ptr::null()).unwrap();
+            frame.Commit().unwrap();
+            encoder.Commit().unwrap();
+
+            // Read the finished file back out of the stream.
+            let mut size = 0u64;
+            stream.Seek(0, windows::Win32::System::Com::STREAM_SEEK_END, Some(&raw mut size)).unwrap();
+            stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+            let mut bytes = vec![0u8; size as usize];
+            let mut read = 0u32;
+            stream.Read(bytes.as_mut_ptr().cast(), size as u32, Some(&raw mut read)).ok().unwrap();
+            bytes.truncate(read as usize);
+            bytes
+        }
+    }
+
+    /// The colour (red, green or blue, whichever is strongest) of the pixel
+    /// `inset` pixels in from one corner of the picture.
+    fn corner(picture: &PetPicture, right: bool, bottom: bool) -> char {
+        use windows::Win32::Graphics::Imaging::WICRect;
+        let inset = 4;
+        let x = if right { picture.width as i32 - 1 - inset } else { inset };
+        let y = if bottom { picture.height as i32 - 1 - inset } else { inset };
+        let mut pixel = [0u8; 4];
+        let area = WICRect { X: x, Y: y, Width: 1, Height: 1 };
+        // SAFETY: a plain call, with room for the one pixel asked for.
+        unsafe { picture.pixels.CopyPixels(&area, 4, &mut pixel).unwrap() };
+        let [blue, green, red, _] = pixel;
+        if red > green && red > blue {
+            'r'
+        } else if green > blue {
+            'g'
+        } else {
+            'b'
+        }
+    }
+
+    #[test]
+    fn photos_are_turned_upright() {
+        start_com();
+        // For each EXIF orientation: whether the picture ends up on its side,
+        // then the colours in its top-left, top-right, bottom-left and
+        // bottom-right corners once upright. The stored picture is red, green
+        // over blue, blue. The EXIF standard says where its first row and
+        // column belong, which gives these.
+        let expected = [
+            (1, false, "rgbb"),
+            (2, false, "grbb"),
+            (3, false, "bbgr"),
+            (4, false, "bbrg"),
+            (5, true, "rbgb"),
+            (6, true, "brbg"),
+            (7, true, "bgbr"),
+            (8, true, "gbrb"),
+        ];
+        for (orientation, on_side, colours) in expected {
+            let picture = PetPicture::from_bytes(&tagged_jpeg(orientation), Facing::Left).unwrap();
+            let size = if on_side { (32, 64) } else { (64, 32) };
+            assert_eq!((picture.width, picture.height), size, "orientation {orientation}");
+            let found: String = [(false, false), (true, false), (false, true), (true, true)]
+                .iter()
+                .map(|&(right, bottom)| corner(&picture, right, bottom))
+                .collect();
+            assert_eq!(found, colours, "orientation {orientation}");
+        }
+    }
+
+    #[test]
+    fn big_pictures_are_shrunk_keeping_their_shape() {
+        assert_eq!(shrunk_to_fit(190, 168), (190, 168));
+        assert_eq!(shrunk_to_fit(4000, 3000), (512, 384));
+        assert_eq!(shrunk_to_fit(1000, 2000), (256, 512));
+        // A very thin picture keeps at least one pixel.
+        assert_eq!(shrunk_to_fit(100_000, 10), (512, 1));
     }
 }

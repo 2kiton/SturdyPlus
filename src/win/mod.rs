@@ -12,6 +12,7 @@ mod app_picker;
 mod app_watch;
 mod clock;
 mod controls;
+mod dialogs;
 mod draw;
 mod files;
 mod overlay;

@@ -15,7 +15,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSURL};
 
-use crate::mac::pet_image::{FILE_TYPES, PetPicture};
+use crate::logic::pet_files;
+use crate::mac::pet_image::PetPicture;
 use crate::mac::theme::{Colour, NsColour};
 
 /// The box's width and height, in points.
@@ -153,6 +154,5 @@ fn dragged_picture(drag: &ProtocolObject<dyn NSDraggingInfo>) -> Option<PathBuf>
     // Finder gives the file as a link such as "file:///Users/…/cat.gif".
     let link = drag.draggingPasteboard().stringForType(file_type)?;
     let path = PathBuf::from(NSURL::URLWithString(&link)?.path()?.to_string());
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    FILE_TYPES.contains(&extension.as_str()).then_some(path)
+    pet_files::is_picture_file(&path).then_some(path)
 }

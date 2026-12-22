@@ -71,6 +71,16 @@ pub const CHOOSE_APP_FILE: &str = "Choose a Program…";
 /// Next to each app in the list.
 pub const REMOVE: &str = "Remove";
 
+/// The buttons next to the pet's picture.
+pub const CHOOSE_PICTURE: &str = "Choose…";
+pub const USE_DEFAULT_PICTURE: &str = "Use Default";
+/// The window for picking a picture: its title, and its button.
+pub const CHOOSE_PICTURE_TITLE: &str = "Choose a picture for the pet";
+pub const USE_PICTURE: &str = "Use Picture";
+/// The title of the message saying why a picture can't be used. The reason
+/// comes from `pet_files::ImportError::explain`.
+pub const PICTURE_PROBLEM: &str = "That picture can't be used";
+
 /// Why an app can't be added: a title, and a line explaining it.
 pub fn protected_problem(name: &str) -> (String, &'static str) {
     #[cfg(not(windows))]

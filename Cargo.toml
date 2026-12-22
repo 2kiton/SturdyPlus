@@ -55,6 +55,7 @@ features = [
     "Win32_Media_Audio",              # Sounds.
     "Win32_Storage_FileSystem",       # Reading a program's name from its file.
     "Win32_System_Com",               # Windows' system for sharing objects between parts of Windows.
+    "Win32_System_Com_StructuredStorage", # Reading a photo's details, such as which way up it goes.
     "Win32_System_Diagnostics_ToolHelp", # Finding which program started another.
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",          # Reading whether Dark Mode is on.

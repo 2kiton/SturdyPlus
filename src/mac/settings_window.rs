@@ -552,7 +552,7 @@ impl SettingsWindow {
                 self.fill_in();
             }
             Err(error) => {
-                app_picker::show_problem("That picture can't be used", &error.explain(), self.mtm())
+                app_picker::show_problem(form::PICTURE_PROBLEM, &error.explain(), self.mtm())
             }
         }
     }
@@ -631,14 +631,14 @@ fn picture_row(well: &PictureWell, target: &AnyObject, mtm: MainThreadMarker) ->
     let (choose, use_default) = unsafe {
         (
             PillButton::new(
-                "Choose…",
+                form::CHOOSE_PICTURE,
                 ButtonStyle::Outlined,
                 sel!(choosePicture:),
                 target,
                 mtm,
             ),
             PillButton::new(
-                "Use Default",
+                form::USE_DEFAULT_PICTURE,
                 ButtonStyle::Outlined,
                 sel!(useDefault:),
                 target,
@@ -770,8 +770,8 @@ fn connect(control: &objc2_app_kit::NSControl, action: Sel, target: &AnyObject) 
 /// Asks the user to pick a picture file. `None` if they cancel.
 fn choose_picture_file(mtm: MainThreadMarker) -> Option<PathBuf> {
     let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
-    panel.setMessage(Some(ns_string!("Choose a picture for the pet")));
-    panel.setPrompt(Some(ns_string!("Use Picture")));
+    panel.setMessage(Some(&NSString::from_str(form::CHOOSE_PICTURE_TITLE)));
+    panel.setPrompt(Some(&NSString::from_str(form::USE_PICTURE)));
     panel.setCanChooseFiles(true);
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);

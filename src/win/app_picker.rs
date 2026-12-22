@@ -1,26 +1,21 @@
 //! Finding apps to add to the list the pet chases: the ones open now, or a
-//! program file the user picks. The Windows twin of `mac/app_picker.rs`.
-//! Also the message shown when an app can't be added.
+//! program file the user picks (with `dialogs.rs`). The Windows twin of
+//! `mac/app_picker.rs`.
 //!
 //! An app is known by its program's file name, such as "Discord.exe". Its
 //! name for people, such as "Discord", comes from the description stored
 //! inside the program file, which is also what Task Manager shows.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
-};
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, w};
 
 use crate::win::app_watch;
+use crate::win::dialogs::{self, FileChoice, show_problem};
 
 /// An app that could be added.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +55,13 @@ pub fn open_apps(skip: impl Fn(&str) -> bool) -> Vec<Candidate> {
 /// Picking a shortcut, such as one in the Start menu, gives the program it
 /// opens.
 pub fn choose_program(owner: HWND) -> Option<Candidate> {
-    let path = choose_file(owner)?;
+    let choice = FileChoice {
+        title: "Choose an app for the pet to chase",
+        button: "Add",
+        kind: "Programs",
+        extensions: &["exe"],
+    };
+    let path = dialogs::choose_file(owner, &choice)?;
     let is_program = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
@@ -74,45 +75,6 @@ pub fn choose_program(owner: HWND) -> Option<Candidate> {
         return None;
     }
     Candidate::of(&path)
-}
-
-/// Windows' file dialog, showing programs. `None` if the user cancels.
-fn choose_file(owner: HWND) -> Option<PathBuf> {
-    let types = [COMDLG_FILTERSPEC {
-        pszName: w!("Programs"),
-        pszSpec: w!("*.exe"),
-    }];
-    // SAFETY: plain calls on Windows' own file dialog, which stays open
-    // until the user is done. The path it gives back is freed with
-    // `CoTaskMemFree`, as Windows requires.
-    unsafe {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog.SetFileTypes(&types).ok()?;
-        // Only real files, not things such as Store apps that have no
-        // program file to recognise them by.
-        let options = dialog.GetOptions().unwrap_or_default();
-        let _ = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-        let _ = dialog.SetTitle(w!("Choose an app for the pet to chase"));
-        let _ = dialog.SetOkButtonLabel(w!("Add"));
-        // Fails if the user cancels.
-        dialog.Show(Some(owner)).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let text = path.to_string();
-        CoTaskMemFree(Some(path.0 as *const _));
-        Some(PathBuf::from(text.ok()?))
-    }
-}
-
-/// Explains why something didn't work, in a small message box in front of
-/// `owner`.
-pub fn show_problem(owner: HWND, title: &str, details: &str) {
-    let text = HSTRING::from(format!("{title}\n\n{details}"));
-    // SAFETY: a plain call. It returns once the user closes the message.
-    unsafe {
-        MessageBoxW(Some(owner), &text, w!("Sturdy+"), MB_OK | MB_ICONINFORMATION);
-    }
 }
 
 /// A program's name for people: the description inside its file, or else

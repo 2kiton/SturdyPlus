@@ -25,6 +25,7 @@ use crate::logic::sweat::Sweat;
 use crate::logic::timer::PhaseEnded;
 use crate::win::app_watch::{self, OtherApp};
 use crate::win::draw::Painter;
+use crate::win::pet_image::PetPicture;
 use crate::win::pet_window::{MouseAction, PetEvent, PetWindow};
 use crate::win::screens::Screen;
 use crate::win::speech_bubble::SpeechBubble;
@@ -75,8 +76,8 @@ pub struct PetController {
 }
 
 impl PetController {
-    /// Creates the pet, hidden.
-    pub fn new(painter: Rc<Painter>) -> Rc<Self> {
+    /// Creates the pet, hidden, showing `picture`.
+    pub fn new(painter: Rc<Painter>, picture: Option<PetPicture>) -> Rc<Self> {
         let screen = Screen::main();
         // `new_cyclic` lets the window's events reach the controller that
         // owns the window. The link is `Weak`, or neither could be freed.
@@ -90,7 +91,7 @@ impl PetController {
             Self {
                 pet: RefCell::new(Pet::new(screen.area(), clock::now(), fastrand::Rng::new())),
                 screen: Cell::new(screen),
-                window: PetWindow::new(Rc::clone(&painter), on_event),
+                window: PetWindow::new(Rc::clone(&painter), picture, on_event),
                 bubble: SpeechBubble::new(Rc::clone(&painter)),
                 sweat: RefCell::new(Sweat::new(fastrand::Rng::new())),
                 sweat_window: SweatWindow::new(painter),
@@ -136,6 +137,14 @@ impl PetController {
             self.bubble.hide();
             self.sweat_window.hide();
         }
+    }
+
+    /// Shows a different picture for the pet, such as one the user chose.
+    pub fn set_picture(&self, picture: Option<PetPicture>) {
+        self.window.set_picture(picture);
+        // Forget what is on screen, so `redraw` draws it again.
+        self.shown.set(None);
+        self.redraw();
     }
 
     /// Tells the pet what the user is doing, so it says fitting things.

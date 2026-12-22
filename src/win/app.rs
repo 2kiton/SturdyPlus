@@ -34,6 +34,7 @@ use crate::logic::settings::{ChaseApps, Settings};
 use crate::logic::timer::{Phase, PomodoroTimer, TimerConfig};
 use crate::win::draw::Painter;
 use crate::win::pet_controller::PetController;
+use crate::win::pet_image::PetPicture;
 use crate::win::settings_window::SettingsWindow;
 use crate::win::timer_window::{self, TimerWindow, View};
 use crate::win::tray::{Shown, Tray};
@@ -134,6 +135,7 @@ pub fn run() {
         }
     };
     let settings = load_settings();
+    let picture = PetPicture::load(&settings);
     let app = App {
         timer: RefCell::new(PomodoroTimer::new(timer_config(&settings))),
         pet_wanted: Cell::new(settings.show_pet),
@@ -142,7 +144,7 @@ pub fn run() {
         next_focus_save: Cell::new(Duration::ZERO),
         window: TimerWindow::new(Rc::clone(&painter)),
         tray: Tray::new(Rc::clone(&painter)),
-        pet: PetController::new(Rc::clone(&painter)),
+        pet: PetController::new(Rc::clone(&painter), picture),
         settings_window: OnceCell::new(),
         painter,
         ticker: Cell::new(None),
@@ -368,6 +370,9 @@ impl App {
         // The switch takes over from any choice made with the pet button.
         if new.show_pet != old.show_pet {
             self.pet_wanted.set(new.show_pet);
+        }
+        if new.pet_picture != old.pet_picture || new.pet_faces != old.pet_faces {
+            self.pet.set_picture(PetPicture::load(new));
         }
         // Lets the pet out or puts it away if that changed, updates the
         // progress shown, and checks again whether it should chase the app

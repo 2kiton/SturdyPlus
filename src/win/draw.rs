@@ -479,13 +479,18 @@ impl Canvas<'_> {
             let Ok(bitmap) = self.target.CreateBitmapFromWicBitmap(picture, None) else {
                 return;
             };
+            // Any shift already in place (see `shift`) is kept, and put back
+            // afterwards for anything drawn next.
+            let mut before = Matrix3x2::identity();
+            self.target.GetTransform(&mut before);
             if mirrored {
                 let middle = Vector2 {
                     x: (area.left + area.right) / 2.0,
                     y: 0.0,
                 };
+                // The mirroring happens first, then the shift.
                 self.target
-                    .SetTransform(&Matrix3x2::scale_around(-1.0, 1.0, middle));
+                    .SetTransform(&(Matrix3x2::scale_around(-1.0, 1.0, middle) * before));
             }
             let mode = if sharp {
                 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
@@ -493,10 +498,7 @@ impl Canvas<'_> {
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
             };
             self.target.DrawBitmap(&bitmap, Some(&area), 1.0, mode, None);
-            if mirrored {
-                // Back to normal for anything drawn next.
-                self.target.SetTransform(&Matrix3x2::identity());
-            }
+            self.target.SetTransform(&before);
         }
     }
 

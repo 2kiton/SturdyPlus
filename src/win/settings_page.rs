@@ -9,9 +9,10 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 use crate::logic::settings::Settings;
-use crate::logic::settings_form::{self as form, CHASE_CHOICES, NUMBERS, RowText};
+use crate::logic::settings_form::{self as form, CHASE_CHOICES, FACE_CHOICES, NUMBERS, RowText};
 use crate::win::controls::{MENU_ARROW_ROOM, MENU_BUTTON_PADDING, SWITCH_SIZE};
 use crate::win::draw::{self, Align, Canvas, Font, Painter, Typeface};
+use crate::win::pet_image::PetPicture;
 use crate::win::page::{
     self, CARD_INSET, Card, HEADING_FONT, NOTE_FONT, PAGE_PADDING, ROW_TITLE_FONT,
     SUBTITLE_FONT, TITLE_FONT,
@@ -56,6 +57,17 @@ const SMALL_BUTTON_HEIGHT: f32 = 26.0;
 const SMALL_BUTTON_PADDING: f32 = 12.0;
 /// Space between an app's Remove button and its switch.
 const APP_CONTROLS_GAP: f32 = 8.0;
+/// The box that previews the pet's picture: its size, the space between its
+/// edge and the picture, and how round its corners are, as on the Mac.
+const WELL_SIZE: f32 = 72.0;
+const WELL_INSET: f32 = 8.0;
+const WELL_RADIUS: f32 = 14.0;
+/// Space between the box and the words beside it, between the words and
+/// the buttons under them, and between those two buttons.
+const WELL_GAP: f32 = 14.0;
+const PICTURE_BUTTONS_ABOVE: f32 = 8.0;
+const PICTURE_BUTTONS_GAP: f32 = 6.0;
+
 /// Space above and below the "Add App…" button.
 const ADD_BUTTON_ABOVE: f32 = 12.0;
 const ADD_BUTTON_BELOW: f32 = 8.0;
@@ -144,6 +156,11 @@ pub struct Parts<'a> {
     /// In the order of `Switch::ALL`.
     pub switches: &'a [HWND],
     pub chase: HWND,
+    /// The "Choose…" and "Use Default" buttons by the pet's picture.
+    pub choose_picture: HWND,
+    pub use_default_picture: HWND,
+    /// The "Picture faces" menu.
+    pub faces: HWND,
     pub apps: &'a [AppControls],
     pub add: HWND,
 }
@@ -156,6 +173,10 @@ enum RowKind {
     Switch(Switch),
     /// The "Chase apps" menu.
     Chase,
+    /// The pet's picture, with its buttons.
+    Picture,
+    /// The "Picture faces" menu.
+    Faces,
     /// An app the pet chases, by its position in the list.
     App(usize),
     /// Said in place of the list when it is empty.
@@ -183,7 +204,12 @@ fn sections(apps: usize) -> [(&'static str, Vec<RowKind>); 3] {
         ),
         (
             form::PET_HEADING,
-            vec![RowKind::Switch(Switch::ShowPet), RowKind::Chase],
+            vec![
+                RowKind::Switch(Switch::ShowPet),
+                RowKind::Chase,
+                RowKind::Picture,
+                RowKind::Faces,
+            ],
         ),
         (form::APPS_HEADING, app_rows),
     ]
@@ -209,6 +235,8 @@ pub struct Layout {
     cards: Vec<Card>,
     /// The box drawn around each number's text box.
     pub fields: Vec<D2D_RECT_F>,
+    /// The box the pet's picture is previewed in.
+    pub well: D2D_RECT_F,
     /// Where each control goes, without its room for the focus ring.
     pub controls: Vec<(HWND, D2D_RECT_F)>,
     /// How tall the whole page is.
@@ -261,14 +289,18 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
     );
     y += subtitle_height + SECTION_SPACING;
 
-    // The menu button is as wide as its longest choice.
-    let menu_width = (CHASE_CHOICES
-        .iter()
-        .map(|(title, _)| painter.measure(title, FIELD_FONT).0)
-        .fold(0.0, f32::max)
-        + 2.0 * MENU_BUTTON_PADDING
-        + MENU_ARROW_ROOM)
-        .ceil();
+    // Each menu button is as wide as its longest choice.
+    let menu_width = |choices: &[&str]| {
+        (choices
+            .iter()
+            .map(|title| painter.measure(title, FIELD_FONT).0)
+            .fold(0.0, f32::max)
+            + 2.0 * MENU_BUTTON_PADDING
+            + MENU_ARROW_ROOM)
+            .ceil()
+    };
+    let chase_width = menu_width(&CHASE_CHOICES.map(|(title, _)| title));
+    let faces_width = menu_width(&FACE_CHOICES.map(|(title, _)| title));
     let small_button = |words: &str| {
         (painter.measure(words, SMALL_BUTTON_FONT).0 + 2.0 * SMALL_BUTTON_PADDING).ceil()
     };
@@ -296,6 +328,56 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
             if row > 0 {
                 card.dividers.push(y);
             }
+            if *kind == RowKind::Picture {
+                // The picture's box on the left, and its title, a hint and
+                // the buttons next to it, as on the Mac.
+                let well_left = left + CARD_INSET;
+                let side_left = well_left + WELL_SIZE + WELL_GAP;
+                let side_width = right - side_left;
+                let note_width = NOTE_WIDTH.min(side_width);
+                let note_height = painter.measure_wrapped(form::PICTURE.note, NOTE_FONT, note_width);
+                let buttons_below = title_line + 2.0 + note_height + PICTURE_BUTTONS_ABOVE;
+                let side_height = buttons_below + SMALL_BUTTON_HEIGHT;
+                let row_height = 2.0 * ROW_PADDING + WELL_SIZE.max(side_height);
+                layout.well = draw::rect(
+                    well_left,
+                    y + (row_height - WELL_SIZE) / 2.0,
+                    WELL_SIZE,
+                    WELL_SIZE,
+                );
+                let side_top = y + (row_height - side_height) / 2.0;
+                words(
+                    form::PICTURE.title,
+                    ROW_TITLE_FONT,
+                    Colour::Ink,
+                    draw::rect(side_left, side_top, side_width, title_line),
+                    false,
+                );
+                words(
+                    form::PICTURE.note,
+                    NOTE_FONT,
+                    Colour::Muted,
+                    draw::rect(side_left, side_top + title_line + 2.0, note_width, note_height),
+                    true,
+                );
+                let buttons_top = side_top + buttons_below;
+                let choose_width = small_button(form::CHOOSE_PICTURE);
+                layout.controls.push((
+                    parts.choose_picture,
+                    draw::rect(side_left, buttons_top, choose_width, SMALL_BUTTON_HEIGHT),
+                ));
+                layout.controls.push((
+                    parts.use_default_picture,
+                    draw::rect(
+                        side_left + choose_width + PICTURE_BUTTONS_GAP,
+                        buttons_top,
+                        small_button(form::USE_DEFAULT_PICTURE),
+                        SMALL_BUTTON_HEIGHT,
+                    ),
+                ));
+                y += row_height;
+                continue;
+            }
             let app = match kind {
                 RowKind::App(index) => settings.hostile_apps.get(*index),
                 _ => None,
@@ -304,6 +386,9 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
                 RowKind::Number(index) => (NUMBERS[*index].name, None),
                 RowKind::Switch(switch) => (switch.text().title, Some(switch.text().note)),
                 RowKind::Chase => (form::CHASE_APPS.title, Some(form::CHASE_APPS.note)),
+                RowKind::Faces => (form::PICTURE_FACES.title, Some(form::PICTURE_FACES.note)),
+                // Laid out above.
+                RowKind::Picture => ("", None),
                 // The program's file name is how the pet recognises it.
                 RowKind::App(_) => app.map_or(("", None), |app| (&app.name, Some(&app.bundle_id))),
                 RowKind::NoApps => (form::NO_APPS.title, Some(form::NO_APPS.note)),
@@ -311,9 +396,10 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
             let (control_width, control_height) = match kind {
                 RowKind::Number(_) => (NUMBER_ROW_WIDTH, FIELD_HEIGHT),
                 RowKind::Switch(_) => SWITCH_SIZE,
-                RowKind::Chase => (menu_width, MENU_HEIGHT),
+                RowKind::Chase => (chase_width, MENU_HEIGHT),
+                RowKind::Faces => (faces_width, MENU_HEIGHT),
                 RowKind::App(_) => (app_controls_width, SMALL_BUTTON_HEIGHT),
-                RowKind::NoApps => (0.0, 0.0),
+                RowKind::NoApps | RowKind::Picture => (0.0, 0.0),
             };
             let words_width = CARD_WIDTH - 2.0 * CARD_INSET - control_width - WORDS_GAP;
             let note_width = NOTE_WIDTH.min(words_width);
@@ -386,7 +472,13 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
                 RowKind::Chase => {
                     layout.controls.push((
                         parts.chase,
-                        centred(right - menu_width, menu_width, MENU_HEIGHT),
+                        centred(right - chase_width, chase_width, MENU_HEIGHT),
+                    ));
+                }
+                RowKind::Faces => {
+                    layout.controls.push((
+                        parts.faces,
+                        centred(right - faces_width, faces_width, MENU_HEIGHT),
                     ));
                 }
                 RowKind::App(index) => {
@@ -402,7 +494,7 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
                         ));
                     }
                 }
-                RowKind::NoApps => {}
+                RowKind::NoApps | RowKind::Picture => {}
             }
             y += row_height;
         }
@@ -432,9 +524,16 @@ pub fn lay_out(painter: &Painter, parts: &Parts, settings: &Settings) -> Layout 
     layout
 }
 
-/// Paints the page: the background, headings, cards, words and number
-/// boxes. `focused_field` is the number box being typed in, if any.
-pub fn paint(canvas: &Canvas, layout: &Layout, focused_field: Option<usize>, dark: bool) {
+/// Paints the page: the headings, cards, words, number boxes and the
+/// picture's box. `focused_field` is the number box being typed in, if
+/// any, and `picture` the pet's picture, for its box.
+pub fn paint(
+    canvas: &Canvas,
+    layout: &Layout,
+    focused_field: Option<usize>,
+    picture: Option<&PetPicture>,
+    dark: bool,
+) {
     for (text, area) in &layout.headings {
         page::draw_heading(canvas, text, area.left, area.top, area.bottom - area.top, dark);
     }
@@ -464,5 +563,13 @@ pub fn paint(canvas: &Canvas, layout: &Layout, focused_field: Option<usize>, dar
             theme::d2d(colour, dark, 1.0),
             width,
         );
+    }
+
+    // The picture's box, with the picture shown the way it faces, unflipped.
+    let well = draw::inset(layout.well, 0.5);
+    canvas.rounded_rect(well, WELL_RADIUS, theme::d2d(Colour::Surface2, dark, 1.0));
+    canvas.rounded_outline(well, WELL_RADIUS, theme::d2d(Colour::Line, dark, 1.0), 1.0);
+    if let Some(picture) = picture {
+        picture.draw(canvas, draw::inset(layout.well, WELL_INSET), false);
     }
 }

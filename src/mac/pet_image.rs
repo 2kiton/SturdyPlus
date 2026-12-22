@@ -1,7 +1,8 @@
 //! The pet's picture: the built-in default, or one the user chose.
 //!
 //! This file loads pictures, checks and copies new ones into the app's
-//! folder, and draws them. `pet_panel.rs` uses it to draw the pet, and
+//! folder (following the rules in `logic/pet_files.rs`, shared with
+//! Windows), and draws them. `pet_panel.rs` uses it to draw the pet, and
 //! `settings_window.rs` for the preview and the Choose button.
 
 use std::cell::Cell;
@@ -20,21 +21,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSAffineTransform, NSData, NSNumber, NSPoint, NSRect, NSSize};
 
 use crate::logic::pet::Facing;
+use crate::logic::pet_files::{self, PIXEL_ART_SIZE};
+pub use crate::logic::pet_files::{FILE_TYPES, ImportError};
 use crate::logic::settings::Settings;
 use crate::mac::files;
-
-/// The kinds of picture that can be chosen, by file extension.
-pub const FILE_TYPES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
-
-/// Bigger files are refused. Even this is far more than a 96-point pet needs.
-const MAX_FILE_SIZE: u64 = 20 * 1024 * 1024;
-
-/// Pictures this many pixels across or fewer count as pixel art: they are
-/// enlarged with sharp square pixels instead of smoothly.
-const PIXEL_ART_SIZE: isize = 128;
-
-/// The start of the name of every picture copied into the app's folder.
-const COPY_PREFIX: &str = "pet-";
 
 /// GIF frames shorter than this are shown for `DEFAULT_FRAME_TIME` instead,
 /// as web browsers do. Some GIFs say 0 seconds and expect this.
@@ -71,12 +61,9 @@ impl PetPicture {
         let Some(name) = &settings.pet_picture else {
             return Self::default();
         };
-        // Only a plain file name is accepted, never a path to another folder,
-        // in case the settings file was edited by hand.
-        let is_plain_name = Path::new(name).file_name() == Some(name.as_ref());
         let picture = files::data_folder()
-            .filter(|_| is_plain_name)
-            .and_then(|folder| fs::read(folder.join(name)).ok())
+            .and_then(|folder| pet_files::stored_picture(&folder, name))
+            .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| Self::from_bytes(&bytes, settings.pet_faces));
         picture.unwrap_or_else(|| {
             eprintln!("Couldn't load the pet picture {name:?}, so using the default pet.");
@@ -105,7 +92,7 @@ impl PetPicture {
             image,
             animation,
             frame: Cell::new(0),
-            pixel_art: largest_side <= PIXEL_ART_SIZE,
+            pixel_art: largest_side <= PIXEL_ART_SIZE as isize,
             faces,
         })
     }
@@ -194,79 +181,24 @@ impl PetPicture {
 
 // ----- Choosing a new picture -----
 
-/// Why a chosen picture can't be used.
-#[derive(Debug)]
-pub enum ImportError {
-    NotAPicture,
-    TooBig,
-    Unreadable(io::Error),
-    CantSave(io::Error),
-}
-
-impl ImportError {
-    /// A sentence for the user.
-    pub fn explain(&self) -> String {
-        match self {
-            Self::NotAPicture => "It needs to be a PNG, JPEG, WebP or GIF picture.".to_owned(),
-            Self::TooBig => format!(
-                "It's bigger than {} MB. Try a smaller copy.",
-                MAX_FILE_SIZE / 1024 / 1024
-            ),
-            Self::Unreadable(error) => format!("The file couldn't be read: {error}."),
-            Self::CantSave(error) => format!("It couldn't be copied into Sturdy+: {error}."),
-        }
-    }
-}
-
-/// Copies a picture into the app's folder after checking it can be shown,
-/// so it keeps working if the original is moved or deleted. Returns the
-/// copy's name, for the settings.
+/// Copies a picture into the app's folder after checking macOS can show
+/// it (see `pet_files::import`). Returns the copy's name, for the settings.
 pub fn import(source: &Path) -> Result<String, ImportError> {
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .filter(|extension| FILE_TYPES.contains(&extension.as_str()))
-        .ok_or(ImportError::NotAPicture)?;
-    let size = fs::metadata(source).map_err(ImportError::Unreadable)?.len();
-    if size > MAX_FILE_SIZE {
-        return Err(ImportError::TooBig);
-    }
-    let bytes = fs::read(source).map_err(ImportError::Unreadable)?;
-    PetPicture::from_bytes(&bytes, Facing::Left).ok_or(ImportError::NotAPicture)?;
-
     let folder = files::data_folder().ok_or_else(|| {
         ImportError::CantSave(io::Error::new(io::ErrorKind::NotFound, "no home folder"))
     })?;
-    // A new name each time, so the app notices the change even if the new
-    // picture is the same type as the old one.
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_millis());
-    let name = format!("{COPY_PREFIX}{time}.{extension}");
-    // Written under a temporary name first, so a half-written copy is
-    // never used.
-    let temporary = folder.join(format!("{name}.tmp"));
-    fs::create_dir_all(&folder)
-        .and_then(|()| fs::write(&temporary, &bytes))
-        .and_then(|()| fs::rename(&temporary, folder.join(&name)))
-        .map_err(ImportError::CantSave)?;
-    Ok(name)
+    pet_files::import(source, &folder, time, |bytes| {
+        PetPicture::from_bytes(bytes, Facing::Left).is_some()
+    })
 }
 
 /// Deletes the copied pictures that are no longer used, apart from `keep`.
 pub fn remove_unused(keep: Option<&str>) {
-    let Some(entries) = files::data_folder().and_then(|folder| fs::read_dir(folder).ok()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with(COPY_PREFIX) && Some(name) != keep {
-            let _ = fs::remove_file(entry.path());
-        }
+    if let Some(folder) = files::data_folder() {
+        pet_files::remove_unused(&folder, keep);
     }
 }
 

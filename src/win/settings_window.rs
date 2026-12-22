@@ -11,8 +11,10 @@
 //! and cards. What can be changed is a real control, drawn by `controls.rs`,
 //! except the number boxes: those are Windows' own text boxes, so typing,
 //! selecting and pasting work as usual. If the screen is too short for the
-//! page, it scrolls (`scroller.rs`). Adding apps uses `app_picker.rs`.
-//! Closing the window only hides it.
+//! page, it scrolls (`scroller.rs`). Adding apps uses `app_picker.rs`. The
+//! pet's picture is checked and copied by `pet_image.rs`, and a picture
+//! file can be dropped anywhere on the window. Closing the window only
+//! hides it.
 //!
 //! Windows can call back into this window during many of its own calls (for
 //! example, changing a text box's words reports the change straight away),
@@ -30,6 +32,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETSEL};
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_UP,
@@ -47,23 +50,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
     TrackPopupMenu, UIS_SET, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
     WM_SETTINGCHANGE, WM_UPDATEUISTATE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN,
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::logic::pet::Facing;
+use crate::logic::pet_files::FILE_TYPES;
 use crate::logic::settings::{AddAppError, Settings, is_protected};
 use crate::logic::settings_form::{
-    self as form, CHASE_CHOICES, NUMBERS, number_mut, position_of, shown_number,
+    self as form, CHASE_CHOICES, FACE_CHOICES, NUMBERS, number_mut, position_of, shown_number,
 };
 use crate::win::accessibility::{self, Role};
 use crate::win::app;
 use crate::win::app_picker::{self, Candidate};
+use crate::win::dialogs::{self, FileChoice};
 use crate::win::controls::{self, ButtonLook, FOCUS_ROOM, child, press_reliably, redraw, set_text};
 use crate::win::draw;
 use crate::win::draw::Painter;
+use crate::win::pet_image::{self, PetPicture};
 use crate::win::scroller::{BAR_GAP, BAR_WIDTH, BAR_ZONE, Scroller};
 use crate::win::settings_page::{
     self, AppControls, FIELD_FONT, Layout, NumberControls, PAGE_WIDTH, Parts, SMALL_BUTTON_FONT,
@@ -95,6 +102,9 @@ const ID_PLUS: u16 = 120;
 const ID_SWITCH: u16 = 200;
 const ID_CHASE: u16 = 210;
 const ID_ADD: u16 = 220;
+const ID_CHOOSE_PICTURE: u16 = 230;
+const ID_USE_DEFAULT_PICTURE: u16 = 231;
+const ID_FACES: u16 = 232;
 const ID_APP_SWITCH: u16 = 1000;
 const ID_APP_REMOVE: u16 = 3000;
 /// The most apps the list has controls for, so their numbers don't run
@@ -118,6 +128,9 @@ struct Controls {
     /// In the order of `Switch::ALL`.
     switches: Vec<HWND>,
     chase: HWND,
+    choose_picture: HWND,
+    use_default_picture: HWND,
+    faces: HWND,
     add: HWND,
 }
 
@@ -140,6 +153,8 @@ pub struct SettingsWindow {
     painter: Rc<Painter>,
     settings: RefCell<Settings>,
     layout: RefCell<Layout>,
+    /// The pet's picture, for its preview box.
+    picture: RefCell<Option<PetPicture>>,
     scroller: Cell<Scroller>,
     /// While the scroll bar is being dragged: where on it it was grabbed.
     dragging: Cell<Option<f32>>,
@@ -178,6 +193,7 @@ impl SettingsWindow {
             painter,
             settings: RefCell::new(settings),
             layout: RefCell::new(Layout::default()),
+            picture: RefCell::new(None),
             scroller: Cell::new(Scroller::default()),
             dragging: Cell::new(None),
             dark: Cell::new(false),
@@ -221,6 +237,9 @@ impl SettingsWindow {
             .expect("Windows could not make the Settings window");
             this.hwnd.set(hwnd);
             let _ = this.controls.set(make_controls(hwnd, instance));
+            // Files dragged from File Explorer can be dropped on the window,
+            // arriving as WM_DROPFILES.
+            DragAcceptFiles(hwnd, true);
         }
         this.describe_controls();
         this.make_app_rows();
@@ -281,6 +300,11 @@ impl SettingsWindow {
         }
         accessibility::set_role(controls.chase, Role::MenuButton);
         accessibility::set_description(controls.chase, Some(form::CHASE_APPS.note));
+        accessibility::set_role(controls.choose_picture, Role::Button);
+        accessibility::set_description(controls.choose_picture, Some(form::PICTURE.note));
+        accessibility::set_role(controls.use_default_picture, Role::Button);
+        accessibility::set_role(controls.faces, Role::MenuButton);
+        accessibility::set_description(controls.faces, Some(form::PICTURE_FACES.note));
         accessibility::set_role(controls.add, Role::Button);
     }
 
@@ -353,9 +377,9 @@ impl SettingsWindow {
         let style = WINDOW_STYLE((BS_OWNERDRAW | BS_NOTIFY) as u32) | WS_TABSTOP;
         let mut rows = Vec::new();
         // Tab goes through controls in the order Windows keeps them, so each
-        // new one is put after the one before it: after the "Chase apps"
+        // new one is put after the one before it: after the "Picture faces"
         // menu and before "Add App…".
-        let mut previous = controls.chase;
+        let mut previous = controls.faces;
         // SAFETY: plain calls making our own controls, each subclassed once.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -406,9 +430,17 @@ impl SettingsWindow {
             self.show_number(index, shown_number(&settings, index));
         }
         self.show_switches_and_menu(&settings);
+        self.show_picture(&settings);
     }
 
-    /// Redraws the switches and the menu button, and tells screen readers
+    /// Loads the pet's picture again for its preview box, and redraws it.
+    fn show_picture(&self, settings: &Settings) {
+        self.picture.replace(PetPicture::load(settings));
+        // SAFETY: a plain call on our own window.
+        let _ = unsafe { InvalidateRect(Some(self.hwnd.get()), None, false) };
+    }
+
+    /// Redraws the switches and the menu buttons, and tells screen readers
     /// their state.
     fn show_switches_and_menu(&self, settings: &Settings) {
         let Some(controls) = self.controls.get() else {
@@ -436,6 +468,9 @@ impl SettingsWindow {
         let chosen = position_of(&CHASE_CHOICES, &settings.chase_apps);
         accessibility::set_value(controls.chase, CHASE_CHOICES[chosen].0);
         redraw(controls.chase);
+        let faces = position_of(&FACE_CHOICES, &settings.pet_faces);
+        accessibility::set_value(controls.faces, FACE_CHOICES[faces].0);
+        redraw(controls.faces);
     }
 
     /// Writes a number into its box, without that counting as typing.
@@ -505,6 +540,9 @@ impl SettingsWindow {
                 numbers: &controls.numbers,
                 switches: &controls.switches,
                 chase: controls.chase,
+                choose_picture: controls.choose_picture,
+                use_default_picture: controls.use_default_picture,
+                faces: controls.faces,
                 apps: &apps,
                 add: controls.add,
             };
@@ -643,7 +681,7 @@ impl SettingsWindow {
             .flat_map(|n| [n.minus, n.field, n.plus])
             .collect();
         all.extend(&c.switches);
-        all.push(c.chase);
+        all.extend([c.chase, c.choose_picture, c.use_default_picture, c.faces]);
         all.extend(self.apps.borrow().iter().flat_map(|row| [row.remove, row.switch]));
         all.push(c.add);
         all
@@ -870,17 +908,110 @@ impl SettingsWindow {
         let Some(controls) = self.controls.get() else {
             return;
         };
-        let chosen = position_of(&CHASE_CHOICES, &self.settings.borrow().chase_apps);
+        let now = self.settings.borrow().chase_apps;
+        if let Some(choice) = self.pick_choice(controls.chase, &CHASE_CHOICES, &now) {
+            self.change(|settings| settings.chase_apps = choice);
+            self.show_state();
+        }
+    }
+
+    /// Opens the "Picture faces" menu under its button, and uses the choice.
+    fn choose_faces(&self) {
+        let Some(controls) = self.controls.get() else {
+            return;
+        };
+        let now = self.settings.borrow().pet_faces;
+        if let Some(choice) = self.pick_choice(controls.faces, &FACE_CHOICES, &now) {
+            self.change(|settings| settings.pet_faces = choice);
+            self.show_state();
+        }
+    }
+
+    /// Opens a menu of `choices` under `button`, with a tick by `now`.
+    /// Returns the one picked, if any.
+    fn pick_choice<T: Copy + PartialEq>(
+        &self,
+        button: HWND,
+        choices: &[(&str, T)],
+        now: &T,
+    ) -> Option<T> {
+        let chosen = position_of(choices, now);
         // Numbered from 1, as 0 means nothing was picked.
-        let items: Vec<_> = CHASE_CHOICES
+        let items: Vec<_> = choices
             .iter()
             .enumerate()
             .map(|(index, (title, _))| (index + 1, Some(*title), index == chosen, true))
             .collect();
-        let picked = self.pop_up_menu(controls.chase, &items);
-        if let Some((_, choice)) = picked.checked_sub(1).and_then(|i| CHASE_CHOICES.get(i)) {
-            self.change(|settings| settings.chase_apps = *choice);
-            self.show_state();
+        let picked = self.pop_up_menu(button, &items);
+        picked
+            .checked_sub(1)
+            .and_then(|index| choices.get(index))
+            .map(|(_, choice)| *choice)
+    }
+
+    // ----- The pet's picture -----
+
+    /// "Choose…": asks for a picture file, and uses it.
+    fn choose_picture(&self) {
+        let choice = FileChoice {
+            title: form::CHOOSE_PICTURE_TITLE,
+            button: form::USE_PICTURE,
+            kind: "Pictures",
+            extensions: &FILE_TYPES,
+        };
+        if let Some(path) = dialogs::choose_file(self.hwnd.get(), &choice) {
+            self.use_picture(&path);
+        }
+    }
+
+    /// Copies a picture in and makes it the pet, or explains why it can't.
+    fn use_picture(&self, path: &std::path::Path) {
+        match pet_image::import(path) {
+            Ok(name) => {
+                self.change(|settings| settings.pet_picture = Some(name.clone()));
+                // The pet has loaded the new picture by now, so the old copy
+                // can go.
+                pet_image::remove_unused(Some(&name));
+                let settings = self.settings.borrow().clone();
+                self.show_picture(&settings);
+            }
+            Err(error) => {
+                dialogs::show_problem(self.hwnd.get(), form::PICTURE_PROBLEM, &error.explain())
+            }
+        }
+    }
+
+    /// "Use Default": goes back to the built-in pet, facing the way it was
+    /// drawn.
+    fn use_default_picture(&self) {
+        self.change(|settings| {
+            settings.pet_picture = None;
+            settings.pet_faces = Facing::Left;
+        });
+        pet_image::remove_unused(None);
+        let settings = self.settings.borrow().clone();
+        self.show_picture(&settings);
+        self.show_switches_and_menu(&settings);
+    }
+
+    /// A file was dropped on the window: used as the pet's picture. If
+    /// several were dropped, the first one.
+    fn files_dropped(&self, drop: HDROP) {
+        // SAFETY: `drop` is the one Windows just sent, and is finished with
+        // (which frees it) before anything else happens.
+        let path = unsafe {
+            let length = DragQueryFileW(drop, 0, None) as usize;
+            let mut buffer = vec![0u16; length + 1];
+            let copied = DragQueryFileW(drop, 0, Some(&mut buffer)) as usize;
+            DragFinish(drop);
+            (copied > 0).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..copied])))
+        };
+        if let Some(path) = path {
+            // Brought to the front, so its message isn't hidden behind
+            // File Explorer.
+            // SAFETY: a plain call on our own window.
+            let _ = unsafe { SetForegroundWindow(self.hwnd.get()) };
+            self.use_picture(&path);
         }
     }
 
@@ -936,7 +1067,7 @@ impl SettingsWindow {
             Err(AddAppError::Protected) => form::protected_problem(&app.name),
             Err(AddAppError::AlreadyListed) => form::already_listed_problem(&app.name),
         };
-        app_picker::show_problem(self.hwnd.get(), &problem.0, problem.1);
+        dialogs::show_problem(self.hwnd.get(), &problem.0, problem.1);
     }
 
     // ----- Messages from Windows -----
@@ -1017,6 +1148,10 @@ impl SettingsWindow {
                 let suggested = unsafe { *(lparam.0 as *const RECT) };
                 self.fit(Placement::Suggested(suggested));
                 self.redraw_all();
+                Some(LRESULT(0))
+            }
+            WM_DROPFILES => {
+                self.files_dropped(HDROP(wparam.0 as *mut _));
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE => {
@@ -1124,6 +1259,12 @@ impl SettingsWindow {
             }
         } else if id == ID_CHASE && clicked {
             self.choose_chase();
+        } else if id == ID_CHOOSE_PICTURE && clicked {
+            self.choose_picture();
+        } else if id == ID_USE_DEFAULT_PICTURE && clicked {
+            self.use_default_picture();
+        } else if id == ID_FACES && clicked {
+            self.choose_faces();
         } else if id == ID_ADD && clicked {
             self.show_add_menu();
         }
@@ -1184,7 +1325,13 @@ impl SettingsWindow {
                 canvas.clear(theme::d2d(Colour::Canvas, dark, 1.0));
                 let scroller = self.scroller.get();
                 canvas.shift(0.0, -scroller.offset());
-                settings_page::paint(&canvas, &self.layout.borrow(), self.focused_field.get(), dark);
+                settings_page::paint(
+                    &canvas,
+                    &self.layout.borrow(),
+                    self.focused_field.get(),
+                    self.picture.borrow().as_ref(),
+                    dark,
+                );
                 canvas.shift(0.0, 0.0);
                 if let Some((top, height)) = scroller.thumb() {
                     // Stronger while it is being dragged.
@@ -1232,6 +1379,13 @@ impl SettingsWindow {
         } else if id == ID_CHASE {
             let chosen = position_of(&CHASE_CHOICES, &settings.chase_apps);
             controls::draw_menu_button(&canvas, CHASE_CHOICES[chosen].0, FIELD_FONT, look);
+        } else if id == ID_FACES {
+            let chosen = position_of(&FACE_CHOICES, &settings.pet_faces);
+            controls::draw_menu_button(&canvas, FACE_CHOICES[chosen].0, FIELD_FONT, look);
+        } else if id == ID_CHOOSE_PICTURE {
+            controls::draw_button(&canvas, form::CHOOSE_PICTURE, SMALL_BUTTON_FONT, None, look);
+        } else if id == ID_USE_DEFAULT_PICTURE {
+            controls::draw_button(&canvas, form::USE_DEFAULT_PICTURE, SMALL_BUTTON_FONT, None, look);
         } else if (ID_MINUS..ID_MINUS + numbers).contains(&id) {
             controls::draw_step_button(&canvas, false, look);
         } else if (ID_PLUS..ID_PLUS + numbers).contains(&id) {
@@ -1331,14 +1485,42 @@ unsafe fn make_controls(parent: HWND, instance: HINSTANCE) -> Controls {
             tab_button,
             ID_CHASE,
         );
+        // The button only says "Choose…"; screen readers hear what for.
+        let choose_picture = child(
+            parent,
+            instance,
+            w!("BUTTON"),
+            form::CHOOSE_PICTURE_TITLE,
+            tab_button,
+            ID_CHOOSE_PICTURE,
+        );
+        let use_default_picture = child(
+            parent,
+            instance,
+            w!("BUTTON"),
+            form::USE_DEFAULT_PICTURE,
+            tab_button,
+            ID_USE_DEFAULT_PICTURE,
+        );
+        let faces = child(
+            parent,
+            instance,
+            w!("BUTTON"),
+            form::PICTURE_FACES.title,
+            tab_button,
+            ID_FACES,
+        );
         let add = child(parent, instance, w!("BUTTON"), form::ADD_APP, tab_button, ID_ADD);
-        for control in [chase, add] {
+        for control in [chase, choose_picture, use_default_picture, faces, add] {
             press_reliably(control);
         }
         Controls {
             numbers,
             switches,
             chase,
+            choose_picture,
+            use_default_picture,
+            faces,
             add,
         }
     }

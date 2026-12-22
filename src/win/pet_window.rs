@@ -5,7 +5,7 @@
 //! clicks, the passing of time and changes to the displays.
 //! `pet_controller.rs` decides what to do about them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{LRESULT, WPARAM};
@@ -49,15 +49,21 @@ pub enum PetEvent {
 pub struct PetWindow {
     overlay: Overlay,
     painter: Rc<Painter>,
-    picture: Option<PetPicture>,
+    /// `None` only if not even the default pet could be loaded.
+    picture: RefCell<Option<PetPicture>>,
     /// What the picture was last drawn for: which way it faced, and the
     /// display's dots per inch. `None` until it is first drawn.
     drawn: Cell<Option<(Facing, u32)>>,
 }
 
 impl PetWindow {
-    /// Creates the window, hidden. `on_event` hears what happens to it.
-    pub fn new(painter: Rc<Painter>, on_event: impl Fn(PetEvent) + 'static) -> Self {
+    /// Creates the window, hidden, showing `picture`. `on_event` hears what
+    /// happens to it.
+    pub fn new(
+        painter: Rc<Painter>,
+        picture: Option<PetPicture>,
+        on_event: impl Fn(PetEvent) + 'static,
+    ) -> Self {
         let handler = move |message, wparam: WPARAM, lparam| {
             // Some of these arrive while the app is calling Windows, such as
             // WM_CAPTURECHANGED during `ReleaseCapture`. So the controller
@@ -113,15 +119,19 @@ impl PetWindow {
             }
         };
         let overlay = Overlay::new("Sturdy+ pet", false, Box::new(handler));
-        let picture = PetPicture::default_pet()
-            .inspect_err(|error| eprintln!("Could not load the pet's picture: {error}"))
-            .ok();
         Self {
             overlay,
             painter,
-            picture,
+            picture: RefCell::new(picture),
             drawn: Cell::new(None),
         }
+    }
+
+    /// Shows a different picture, the next time the pet is drawn (see
+    /// `set_pose`).
+    pub fn set_picture(&self, picture: Option<PetPicture>) {
+        self.picture.replace(picture);
+        self.drawn.set(None);
     }
 
     pub fn show(&self) {
@@ -170,21 +180,13 @@ impl PetWindow {
     /// Draws the picture, as big as fits in a `size`-pixel square, centred
     /// and standing on the bottom edge, as on the Mac.
     fn draw(&self, size: i32, facing: Facing) {
-        let Some(picture) = &self.picture else {
+        let picture = self.picture.borrow();
+        let Some(picture) = picture.as_ref() else {
             return;
         };
         self.overlay.draw(&self.painter, size, size, |canvas| {
             let side = size as f32;
-            let (w, h) = (picture.width as f32, picture.height as f32);
-            let scale = (side / w).min(side / h);
-            let (width, height) = (w * scale, h * scale);
-            let area = rect((side - width) / 2.0, side - height, width, height);
-            canvas.picture(
-                &picture.pixels,
-                area,
-                facing != picture.faces,
-                picture.pixel_art,
-            );
+            picture.draw(canvas, rect(0.0, 0.0, side, side), facing != picture.faces);
         });
     }
 }

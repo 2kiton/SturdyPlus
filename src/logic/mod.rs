@@ -12,6 +12,7 @@ pub mod labels;
 pub mod lines;
 pub mod palette;
 pub mod pet;
+pub mod pet_files;
 pub mod settings;
 pub mod settings_form;
 pub mod stats;
