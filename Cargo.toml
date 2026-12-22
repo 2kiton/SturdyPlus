@@ -10,10 +10,20 @@ description = "A lightweight pomodoro timer with a hostile desktop pet"
 publish = false # Stops this from being uploaded to crates.io by accident.
 
 # Libraries are added here in the section that first needs them.
-#
-# The `objc2` libraries let Rust use Apple's own building blocks directly, so
-# the app needs no web browser inside it (unlike Electron).
+
+# Used on every system, by the rules in `src/logic/`.
 [dependencies]
+# Saving settings. `serde` converts Rust data to and from other formats, and
+# `serde_json` teaches it the JSON format.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The pet's random choices: where to walk, how long to wait, what to say.
+fastrand = "2"
+
+# Only on macOS, for `src/mac/`. The `objc2` libraries let Rust use Apple's
+# own building blocks directly, so the app needs no web browser inside it
+# (unlike Electron).
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"            # Talks to Objective-C, the language behind macOS apps.
 objc2-foundation = "0.3" # Apple's basics: text, lists, repeating timers.
 objc2-app-kit = "0.3"    # Apple's UI toolkit: windows, buttons, menus.
@@ -26,14 +36,6 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["std"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 # Lets the colours switch by themselves between Light and Dark Mode.
 block2 = "0.6"
-
-# Saving settings. `serde` converts Rust data to and from other formats, and
-# `serde_json` teaches it the JSON format.
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-# The pet's random choices: where to walk, how long to wait, what to say.
-fastrand = "2"
 
 # Settings for `cargo build --release`, the version people actually run.
 # They make the build slower, but the app smaller and leaner.
