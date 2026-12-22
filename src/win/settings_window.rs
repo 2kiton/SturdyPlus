@@ -435,7 +435,7 @@ impl SettingsWindow {
 
     /// Loads the pet's picture again for its preview box, and redraws it.
     fn show_picture(&self, settings: &Settings) {
-        self.picture.replace(PetPicture::load(settings));
+        self.picture.replace(PetPicture::load_still(settings));
         // SAFETY: a plain call on our own window.
         let _ = unsafe { InvalidateRect(Some(self.hwnd.get()), None, false) };
     }

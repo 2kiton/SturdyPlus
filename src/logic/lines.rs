@@ -31,7 +31,7 @@ pub enum Mood {
 const WAITING: &[&str] = &[
     "Whenever you are ready bro...",
     "Enough doomscrolling, get to studying!",
-    "Still waiting on you.",
+    "Coqueta.",
     "Lowkey getting tired now.",
     "How much longer now... My deltarune.",
     "So, do you come here often?",
@@ -40,7 +40,7 @@ const WAITING: &[&str] = &[
 pub(super) const WORKING: &[&str] = &[
     "Keep up.",
     "Working hard or hardly working, you tell me.",
-    "Almost there, kinda.",
+    "Si me quieres solo di la neta. Que se entere todito el planeta.",
     "Wanna hop on? Nah don't even think about it",
     "Don't even blink, shi might turn into a nap",
     "Ain't nobody dming u anyways, maybe.",
@@ -51,7 +51,7 @@ const RESTING: &[&str] = &[
     "Stay hydrated, its pretty good for you I'd say",
     "Go enjoy your freedom while it lasts.",
     "You not getting paid overtime here, go lax it.",
-    "Cheeky rest no?",
+    "Chula ya decide que onda nena, que onda nena.",
 ];
 
 /// Picks a random idle line to suit the mood. Never repeats `previous`, the

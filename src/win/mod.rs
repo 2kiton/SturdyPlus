@@ -15,6 +15,7 @@ mod controls;
 mod dialogs;
 mod draw;
 mod files;
+mod gif;
 mod overlay;
 mod page;
 mod pet_controller;

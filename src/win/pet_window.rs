@@ -3,16 +3,19 @@
 //!
 //! It draws what it is told to and reports what happens to it: mouse
 //! clicks, the passing of time and changes to the displays.
-//! `pet_controller.rs` decides what to do about them.
+//! `pet_controller.rs` decides what to do about them. It also plays
+//! animated pictures, which only need drawing again.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    KillTimer, MA_NOACTIVATE, SPI_SETWORKAREA, SetTimer, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER,
+    KillTimer, MA_NOACTIVATE, SPI_SETWORKAREA, SetTimer, USER_TIMER_MINIMUM, WM_CAPTURECHANGED,
+    WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_SETTINGCHANGE, WM_TIMER,
 };
 
 use crate::logic::pet::{Facing, PET_SIZE, Point, Pose};
@@ -20,11 +23,14 @@ use crate::win::draw::{Painter, rect};
 use crate::win::overlay::Overlay;
 use crate::win::pet_image::PetPicture;
 use crate::win::screens::Screen;
-use crate::win::theme;
+use crate::win::{clock, theme};
 
 /// The number of the pet's repeating update. Any number works, as each
 /// window has its own.
 const TICKER_ID: usize = 1;
+/// The number of the timer that moves an animated picture on. It runs only
+/// while the pet is out with one.
+const ANIMATION_ID: usize = 2;
 
 /// Something the user did to the pet with the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +50,9 @@ pub enum PetEvent {
     ScreensChanged,
     /// The user switched between Light and Dark Mode.
     ThemeChanged,
+    /// Time to check whether an animated picture is due its next frame
+    /// (see `next_frame`).
+    NextFrame,
 }
 
 pub struct PetWindow {
@@ -54,6 +63,10 @@ pub struct PetWindow {
     /// What the picture was last drawn for: which way it faced, and the
     /// display's dots per inch. `None` until it is first drawn.
     drawn: Cell<Option<(Facing, u32)>>,
+    /// How big it was last drawn, in pixels.
+    drawn_size: Cell<i32>,
+    /// When an animated picture started playing, from `clock.rs`.
+    animation_start: Cell<Duration>,
 }
 
 impl PetWindow {
@@ -103,6 +116,10 @@ impl PetWindow {
                     on_event(PetEvent::Tick);
                     Some(LRESULT(0))
                 }
+                WM_TIMER if wparam.0 == ANIMATION_ID => {
+                    on_event(PetEvent::NextFrame);
+                    Some(LRESULT(0))
+                }
                 WM_DISPLAYCHANGE => {
                     on_event(PetEvent::ScreensChanged);
                     None
@@ -124,22 +141,73 @@ impl PetWindow {
             painter,
             picture: RefCell::new(picture),
             drawn: Cell::new(None),
+            drawn_size: Cell::new(0),
+            animation_start: Cell::new(Duration::ZERO),
         }
     }
 
     /// Shows a different picture, the next time the pet is drawn (see
-    /// `set_pose`).
+    /// `set_pose`). An animated one starts playing.
     pub fn set_picture(&self, picture: Option<PetPicture>) {
         self.picture.replace(picture);
         self.drawn.set(None);
+        if self.overlay.is_visible() {
+            self.start_animation();
+        }
     }
 
     pub fn show(&self) {
         self.overlay.show();
+        self.start_animation();
     }
 
     pub fn hide(&self) {
+        // A hidden picture doesn't need to move.
+        self.stop_animation();
         self.overlay.hide();
+    }
+
+    /// Plays the picture from the start if it is animated, and otherwise
+    /// makes sure its timer isn't running.
+    fn start_animation(&self) {
+        let interval = self.picture.borrow().as_ref().and_then(PetPicture::frame_interval);
+        let Some(interval) = interval else {
+            self.stop_animation();
+            return;
+        };
+        self.animation_start.set(clock::now());
+        // Windows won't run timers more often than every 10 ms.
+        let milliseconds = ((interval * 1000.0).round() as u32).max(USER_TIMER_MINIMUM);
+        // SAFETY: a plain call on our own window. The same number replaces
+        // the old timer.
+        unsafe { SetTimer(Some(self.overlay.hwnd()), ANIMATION_ID, milliseconds, None) };
+    }
+
+    fn stop_animation(&self) {
+        // SAFETY: a plain call on our own window.
+        let _ = unsafe { KillTimer(Some(self.overlay.hwnd()), ANIMATION_ID) };
+    }
+
+    /// Moves an animated picture on to the frame that is due, drawing it if
+    /// it changed. Call for `PetEvent::NextFrame`.
+    pub fn next_frame(&self) {
+        let playing_for = clock::now().saturating_sub(self.animation_start.get());
+        let changed = self
+            .picture
+            .borrow()
+            .as_ref()
+            .is_some_and(|picture| picture.show_frame_at(playing_for.as_secs_f64()));
+        // Drawn as last time, just with the new frame. Not yet drawn at all
+        // means `set_pose` will do it.
+        if let (true, Some((facing, _))) = (changed, self.drawn.get()) {
+            self.draw(self.drawn_size.get(), facing);
+        }
+        // A damaged frame stops the animation (see `show_frame_at`), and then
+        // the timer has nothing left to do.
+        let still_playing = self.picture.borrow().as_ref().and_then(PetPicture::frame_interval);
+        if still_playing.is_none() {
+            self.stop_animation();
+        }
     }
 
     /// Starts following the mouse until its button is let go, even when it
@@ -180,6 +248,7 @@ impl PetWindow {
     /// Draws the picture, as big as fits in a `size`-pixel square, centred
     /// and standing on the bottom edge, as on the Mac.
     fn draw(&self, size: i32, facing: Facing) {
+        self.drawn_size.set(size);
         let picture = self.picture.borrow();
         let Some(picture) = picture.as_ref() else {
             return;

@@ -203,6 +203,7 @@ impl PetController {
                 self.dark.set(theme::apps_are_dark());
                 self.bubble.set_dark(self.dark.get());
             }
+            PetEvent::NextFrame => self.window.next_frame(),
         }
     }
 

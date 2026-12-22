@@ -20,16 +20,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSAffineTransform, NSData, NSNumber, NSPoint, NSRect, NSSize};
 
+use crate::logic::animation;
 use crate::logic::pet::Facing;
 use crate::logic::pet_files::{self, PIXEL_ART_SIZE};
 pub use crate::logic::pet_files::{FILE_TYPES, ImportError};
 use crate::logic::settings::Settings;
 use crate::mac::files;
-
-/// GIF frames shorter than this are shown for `DEFAULT_FRAME_TIME` instead,
-/// as web browsers do. Some GIFs say 0 seconds and expect this.
-const SHORTEST_FRAME_TIME: f64 = 0.02;
-const DEFAULT_FRAME_TIME: f64 = 0.1;
 
 /// The default pet. The picture is stored inside the app itself.
 static DEFAULT_PET: &[u8] = include_bytes!("../../assets/pet.png");
@@ -103,7 +99,7 @@ impl PetPicture {
     /// in seconds. `None` for a still picture, which never needs it.
     pub fn frame_interval(&self) -> Option<f64> {
         let (_, times) = self.animation.as_ref()?;
-        Some(times.iter().copied().fold(f64::MAX, f64::min))
+        Some(animation::check_interval(times))
     }
 
     /// Switches to the frame due `seconds` after the animation started.
@@ -112,7 +108,7 @@ impl PetPicture {
         let Some((data, times)) = &self.animation else {
             return false;
         };
-        let frame = frame_at(times, seconds);
+        let frame = animation::frame_at(times, seconds);
         if self.frame.replace(frame) == frame {
             return false;
         }
@@ -217,10 +213,7 @@ fn animation_of(
     let times = (0..count)
         .map(|frame| {
             set_frame(&data, frame);
-            match number(&data, time_key) {
-                Some(time) if time >= SHORTEST_FRAME_TIME => time,
-                _ => DEFAULT_FRAME_TIME,
-            }
+            animation::frame_time(number(&data, time_key))
         })
         .collect();
     set_frame(&data, 0);
@@ -241,50 +234,10 @@ fn set_frame(data: &NSBitmapImageRep, frame: usize) {
     }
 }
 
-/// Which frame is due `seconds` after an animation started, given how long
-/// each frame is shown. The animation repeats forever.
-fn frame_at(times: &[f64], seconds: f64) -> usize {
-    let total: f64 = times.iter().sum();
-    // Also catches "not a number", from a damaged file.
-    if total.is_nan() || total <= 0.0 {
-        return 0;
-    }
-    let mut left = seconds.rem_euclid(total);
-    for (frame, time) in times.iter().enumerate() {
-        if left < *time {
-            return frame;
-        }
-        left -= time;
-    }
-    times.len() - 1 // Only reached through rounding errors.
-}
-
 // Tests: run with `cargo test`. Not included in the finished app.
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frames_follow_their_own_lengths_and_repeat() {
-        let times = [0.1, 0.5, 0.2];
-        assert_eq!(frame_at(&times, 0.0), 0);
-        assert_eq!(frame_at(&times, 0.09), 0);
-        assert_eq!(frame_at(&times, 0.1), 1);
-        assert_eq!(frame_at(&times, 0.59), 1);
-        assert_eq!(frame_at(&times, 0.65), 2);
-        // 0.8 seconds in total, so it starts again.
-        assert_eq!(frame_at(&times, 0.85), 0);
-        assert_eq!(frame_at(&times, 80.15), 1);
-    }
-
-    #[test]
-    fn frames_never_go_out_of_range() {
-        assert_eq!(frame_at(&[], 3.0), 0);
-        assert_eq!(frame_at(&[0.0, 0.0], 3.0), 0);
-        for step in 0..1000 {
-            assert!(frame_at(&[0.07, 0.03], f64::from(step) * 0.013) < 2);
-        }
-    }
 
     #[test]
     fn the_default_pet_is_a_smooth_still_picture_facing_left() {
